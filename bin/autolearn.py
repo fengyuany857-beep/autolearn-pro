@@ -86,7 +86,8 @@ from core import model_adapter as model_api
 from core import naming as naming_api
 from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          LOGS, ADAPTERS, sha256_file, sha256_text, load_json,
-                         atomic_write, append_jsonl)
+                         atomic_write, atomic_write_text, append_jsonl,
+                         WorkspacePathError, identifier, workspace_path)
 from core import research_tools as _rt
 # Compatibility re-exports: adapters and older scripts used to import these
 # names from autolearn. They now live in core.research_tools.
@@ -158,8 +159,9 @@ def cmd_transfer_check(args):
                       "evidence_file": args.evidence}, ensure_ascii=False, indent=2))
     return 0 if ok else 2
 
-def cmd_probe(_args):
+def cmd_probe(args):
     checks = {}
+    live = not getattr(args, "no_live", False)
     def check(name, ok, detail):
         checks[name] = {"ok": ok if ok is None else bool(ok), "detail": str(detail)}
     check("python", True, sys.version.split()[0])
@@ -182,13 +184,17 @@ def cmd_probe(_args):
             __import__(mod); check(f"lib:{mod}", True, "available")
         except Exception:
             check(f"lib:{mod}", False, "not installed (paper parsing uses pdftotext)")
-    # network: real fetch of a small public page
-    try:
-        import requests
-        r = requests.get("https://example.com", timeout=10, headers={"User-Agent": "AutoLearn-Pro-probe/1.0"})
-        check("network:public-fetch", r.status_code == 200, f"HTTP {r.status_code} example.com")
-    except Exception as e:
-        check("network:public-fetch", False, str(e)[:200])
+    # network: real fetch of a small public page — only in live mode;
+    # --no-live never opens egress and reports the check unknown.
+    if live:
+        try:
+            import requests
+            r = requests.get("https://example.com", timeout=10, headers={"User-Agent": "AutoLearn-Pro-probe/1.0"})
+            check("network:public-fetch", r.status_code == 200, f"HTTP {r.status_code} example.com")
+        except Exception as e:
+            check("network:public-fetch", False, str(e)[:200])
+    else:
+        check("network:public-fetch", None, "skipped (--no-live): no egress opened")
     # scheduler / billing: not verifiable from inside this process
     check("scheduler:cron", None, "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script")
     check("billing:live", None, "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown")
@@ -203,7 +209,7 @@ def cmd_probe(_args):
     # R5 (task 2): measured host capabilities + the run mode they imply.
     # A capability the probe cannot measure is reported as degraded, never
     # assumed present.
-    _host = hostcap_api.snapshot()
+    _host = hostcap_api.snapshot(live=live)
     out = {"probe_at": now_iso(), "executor_version": EXECUTOR_VERSION,
            "ok": ok, "unknown": unk, "failed_or_absent": bad, "checks": checks,
            "host_capabilities": _host,
@@ -219,6 +225,20 @@ REQUIRED_CONTRACT_FIELDS = ["contract_id", "intent", "goal", "domain_id",
 
 def validate_contract_data(c):
     errors, warnings = [], []
+    # Managed-namespace names are validated as identifiers BEFORE any
+    # path is derived from them (run dir, contract file, domain dir,
+    # seed dirs) — a malformed name is an error, never normalized away.
+    for label, val in (("contract_id", c.get("contract_id")),
+                       ("domain_id", c.get("domain_id"))):
+        try:
+            identifier(val, label)
+        except WorkspacePathError as e:
+            errors.append(str(e))
+    for sid in (c.get("seed_ids") or []):
+        try:
+            identifier(sid, "seed_id")
+        except WorkspacePathError as e:
+            errors.append(str(e))
     for f in REQUIRED_CONTRACT_FIELDS:
         if f not in c or c[f] in (None, "", []):
             errors.append(f"missing required field: {f}")
@@ -265,7 +285,16 @@ def cmd_create_run(args):
         print(json.dumps({"ok": False, "errors": errors, "warnings": warnings}, ensure_ascii=False, indent=2))
         return 2
     run_id = c["contract_id"] + "-r1" if args.run_id is None else args.run_id
-    run_dir = RUNS / run_id
+    # Preflight every managed path BEFORE the first mkdir/write: the run
+    # dir and the contract file must validate inside the workspace
+    # namespace (no traversal, no symlinked component).
+    run_dir = workspace_path(RUNS, identifier(run_id, "run id"))
+    workspace_path(CONTRACTS, identifier(c["contract_id"], "contract_id") + ".json")
+    workspace_path(DOMAINS, identifier(c["domain_id"], "domain_id"))
+    # Every fixed run leaf this command will write is preflighted BEFORE
+    # the first mkdir — a symlinked leaf is refused, never written through.
+    for name in _RUN_LEAVES:
+        workspace_path(run_dir, name)
     if run_dir.exists() and not args.force:
         print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
         return 2
@@ -461,7 +490,18 @@ def cmd_ingest(args):
            "access_date": now_iso(), "observed_modalities": [],
            "missing_modalities": [], "coverage": None,
            "extracted_claim_ids": [], "license_or_access": "recorded as given; no paywall bypass attempted"}
-    out_dir = SEEDS / seed_id
+    # The seed directory is managed namespace: validate the id and the
+    # target (incl. leaf symlinks) BEFORE any write. The --source file
+    # itself is the user's explicit input and is not namespace-checked.
+    seed_id = identifier(seed_id, "seed id")
+    rec["seed_id"] = seed_id
+    out_dir = workspace_path(SEEDS, seed_id)
+    # Fixed leafs ingest can write — preflighted BEFORE the first mkdir.
+    # Tool-generated names (sub-*.vtt, video.*, frame-*.jpg) come from the
+    # tools' own -o patterns inside out_dir, which itself is validated.
+    for leaf in ("seed.json", "extracted.txt", "paper.txt", "cues.json",
+                 "audio-sample.wav"):
+        workspace_path(out_dir, leaf)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = ""
     if args.kind == "local":
@@ -676,7 +716,7 @@ def cmd_ingest(args):
 
 # ---------------------------------------------------------------- knowledge store
 def domain_paths(domain_id):
-    d = DOMAINS / domain_id
+    d = workspace_path(DOMAINS, identifier(domain_id, "domain id"))
     return d, d / "manifest.json", d / "knowledge.jsonl"
 
 def load_manifest(domain_id):
@@ -801,6 +841,19 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
 
 def cmd_commit(args):
     unit = load_json(args.unit)
+    # B-01: an externally submitted unit enters only as an unverified
+    # CANDIDATE — a privileged zone or validation status is refused
+    # outright, never silently kept. (The private trusted adapter path
+    # inside run_step is unchanged: adapters commit what they earned.)
+    if not isinstance(unit, dict) or unit.get("zone", "CANDIDATE") != "CANDIDATE":
+        print(json.dumps({"ok": False,
+                          "error": "commit refused: externally submitted units must be "
+                                   "plain objects with zone CANDIDATE (or no zone); privileged "
+                                   "status is earned by local evidence, not claimed on input"},
+                         ensure_ascii=False))
+        return 2
+    unit = dict(unit, epistemic_status="UNVERIFIED",
+                validation_status="NOT_TESTED", verification_kind="UNKNOWN")
     res = commit_knowledge(args.domain, unit, expected_revision=args.expected_revision)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 2
@@ -819,10 +872,25 @@ def cmd_knowledge(args):
     return 0
 
 # ---------------------------------------------------------------- learn loop
+_RUN_LEAVES = ("contract.json", "ledger.json", "checkpoint.json",
+               "lease.json", ".lock", "cancelled", "events.jsonl")
+
+
+def _holdout_file(domain_id, set_id):
+    """Managed-path-checked <HOLDOUT>/<domain>/<set>.json — a caller's
+    domain/set id can never resolve outside the sealed bank."""
+    return workspace_path(HOLDOUT, identifier(domain_id, "domain id"),
+                          identifier(set_id, "holdout set id") + ".json")
+
+
 def _run_dir(run_id):
-    d = RUNS / run_id
+    d = workspace_path(RUNS, identifier(run_id, "run id"))
     if not d.exists():
         raise SystemExit(f"run not found: {run_id}")
+    # The fixed run leaves are validated too (existing or not): a
+    # symlinked leaf inside a run dir is refused, never read through.
+    for name in _RUN_LEAVES:
+        workspace_path(d, name)
     return d
 
 def _load_run(run_id):
@@ -1556,7 +1624,7 @@ def cmd_compare(args):
     """Same holdout set, same code, same rubric, three packages:
     A native (no package), B ordinary research (CANDIDATE claims only),
     C AutoLearn (VALIDATED units only)."""
-    hpath = HOLDOUT / args.domain / f"{args.set_id}.json"
+    hpath = _holdout_file(args.domain, args.set_id)
     if not hpath.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {hpath}"}, ensure_ascii=False))
         return 2
@@ -1970,6 +2038,16 @@ def cmd_promote(args):
     if target is None:
         print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
         return 2
+    # Imported records are informational only: an imported unit can never
+    # be promoted directly. Validation must be re-earned locally with a
+    # fresh practice under this host's own adapter (RC1 hardening).
+    if "imported_from" in target:
+        print(json.dumps({"ok": False,
+                          "error": "promotion refused: imported units carry no trusted local "
+                                   "evidence; run a fresh practice step locally to build "
+                                   "independently validated evidence first",
+                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
+        return 2
     if target.get("zone") == "VALIDATED":
         print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
         return 0
@@ -2098,7 +2176,13 @@ def cmd_revoke(args):
     report. The unit row is kept (marked, not deleted) so the withdrawal is
     auditable."""
     domain = args.domain
-    kid = args.knowledge_id
+    # The knowledge id is used both as a lookup key and inside the revoke
+    # report filename — validate it (namespaced ids allowed) and the
+    # generated report path BEFORE the first mutation below.
+    kid = identifier(args.knowledge_id, "knowledge id", namespaced=True)
+    ddir = workspace_path(DOMAINS, identifier(domain, "domain id"))
+    workspace_path(ddir, "manifest.json")
+    workspace_path(ddir, "knowledge.jsonl")
     kpath, units = _load_domain_units(domain)
     if kpath is None:
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
@@ -2169,7 +2253,7 @@ def cmd_revoke(args):
               "packages_listing_unit": packages,
               "regress_summary_after_revoke": reg_summary,
               "manifest_revision": manifest["revision"]}
-    atomic_write(DOMAINS / domain / f"revoke-{kid}-{stamp}.json", report)
+    atomic_write(workspace_path(ddir, f"revoke-{kid}-{stamp}.json"), report)
     print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
     return 0
 
@@ -2184,7 +2268,7 @@ def cmd_eval(args):
     no critical error. Without an independent examiner the grade is
     CANDIDATE, never a certified expert claim."""
     run_dir, contract, ledger, ckpt = _load_run(args.run)
-    hpath = HOLDOUT / contract["domain_id"] / f"{args.set_id}.json"
+    hpath = _holdout_file(contract["domain_id"], args.set_id)
     if not hpath.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {hpath}"}, ensure_ascii=False))
         return 2
@@ -2270,7 +2354,7 @@ def cmd_grade_live(args):
     old CLI working) and the adapter comes from the registry; the core no
     longer hard-codes the domain or its module."""
     domain = getattr(args, "domain", None) or "jrpg-orchestration"
-    holdout = HOLDOUT / domain / f"{args.set_id}.json"
+    holdout = _holdout_file(domain, args.set_id)
     if not holdout.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {args.set_id}"}, ensure_ascii=False))
         return 2
@@ -2440,7 +2524,11 @@ def cmd_run_loop(args):
     # R5 (task 2): stamp the measured host capabilities on the run. The
     # report and the round records carry host_mode / degraded so a reader
     # sees the mode this run actually ran under — never an assumption.
-    _host = hostcap_api.snapshot()
+    # The snapshot is live only when the contract actually authorizes
+    # public-web research; a local-only run must not cause egress here.
+    _host = hostcap_api.snapshot(
+        live=("web-search" in (contract.get("tool_allowlist") or [])
+              and contract.get("data_scope") == "PUBLIC_ONLY"))
     ckpt["host_mode"] = _host["host_mode"]
     ckpt["host_degraded"] = _host["degraded"]
     ckpt["hostcap_probed_at"] = _host["probed_at"]
@@ -2825,45 +2913,34 @@ def cmd_retest_pack(args):
     (A) package_integrity — did the PACKAGE survive the move, measured
         deterministically from the stored package (tag re-measurement,
         not fresh answers):
-          (1) blind-bank sanity: grade_blind perfect (100.0) / wrong (0.0).
-              When the blind bank cannot run in this workspace (no blind/
-              answers), it is reported as skipped with a reason and
-              excluded from `preserved` -- a missing bank is not evidence
-              the package is damaged (RC1 V-fix).
-          (2) unit preservation: target unit + VALIDATED counts equal the
-              package's counts;
-          (3) test re-derivation: every VALIDATED unit's bound tests in the
-              target are re-derived with the SOURCE domain's adapter tables
-              (the target's own fallback adapter cannot judge another
-              domain's test shapes, so the source adapter is the correct
-              verifier).
-        The grading here is deterministic (derived from the standard
-        tables, the package and the adapter tables), so a 0.0 delta is a
-        MEASURED result: the package's stored capability is unchanged by
-        the label change — the package stores verified facts, not model
-        weights.
+          (1) blind-bank sanity: grade_blind perfect (100.0) / wrong (0.0)
+              — a public grader smoke check ONLY, never a capability
+              claim. When the blind bank cannot run in this workspace it
+              is reported as skipped (RC1 V-fix).
+          (2) import coverage: the package's knowledge ids landed in the
+              target without conflicts (from the import report — the
+              same parse that was verified, never a second open).
+          (3) packaged tests are NEVER re-derived or executed on import:
+              a pack is untrusted input, so test re-derivation is
+              reported as skipped_untrusted_package_tests.
     (B) fresh_model_capability — did the NEW MODEL answer the bank well,
         measured ONLY from fresh answers the new model actually produced
         (grade-live over --set-id with --fresh-answers; --baseline-answers
         gives the old model's fresh answers for the delta). Without
         --fresh-answers the section reports status "not_measured" and no
-        fresh delta is claimed.
-    The old top-level fields (blind_bank, unit_preservation,
-    test_rederivation, audit_summary, score_delta_model_change) are kept
-    verbatim for the R5 kpack verification; score_delta_model_change is
-    the TAG re-measurement delta (section A), not a fresh-model delta."""
+        fresh delta is claimed. No deterministic capability field is
+        asserted: score_delta_model_change is null — a tag change cannot
+        be measured without fresh answers."""
     import subprocess as _sp
-    verdict = kpack_api.verify_pack(args.pack)
-    if not verdict.get("ok"):
-        print(json.dumps({"ok": False, "error": verdict.get("error")}, ensure_ascii=False))
-        return 2
     try:
         imp = kpack_api.import_pack(args.pack, args.domain)
     except kpack_api.PackError as e:
         print(json.dumps({"ok": False, "error": str(e)[:500]}, ensure_ascii=False))
         return 2
-    manifest = verdict["manifest"]
-    src_domain = manifest.get("domain_id")
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"import failed: {e}"[:300]}, ensure_ascii=False))
+        return 2
+    src_domain = imp.get("source_domain")
     def _run(cmd):
         r = _sp.run(cmd, capture_output=True, text=True, timeout=180)
         try:
@@ -2890,47 +2967,44 @@ def cmd_retest_pack(args):
     if not blind_available:
         blind_reason = ("blind-bank grading unavailable in this workspace "
                         "(no blind/ answers or grade_blind could not run); "
-                        "blind-bank sanity skipped, not counted in preserved")
+                        "blind-bank smoke check skipped, not counted in preserved")
     aud = _run(_child_argv("audit", "--domain", args.domain))
-    # (2) unit preservation vs the package manifest
+    # (2) import coverage from the import report (the same verified parse;
+    # the pack is never re-opened): every knowledge id the package carried
+    # must now exist in the target, and no conflict may have been kept.
     _, _, kpath = domain_paths(args.domain)
-    tgt_units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    tgt_validated = [u for u in tgt_units if u.get("zone") == "VALIDATED"]
-    # (3) re-derive bound tests with the SOURCE domain's adapter
-    src_adapter = _load_adapter(src_domain)
-    rederive_ok, rederive_bad = 0, []
-    for u in tgt_validated:
-        if not hasattr(src_adapter, "verify_test_evidence"):
-            rederive_bad.append({"knowledge_id": u.get("knowledge_id"),
-                                 "reason": "source adapter has no test verifier"})
-            continue
-        ok, problems = src_adapter.verify_test_evidence(u)
-        if ok:
-            rederive_ok += 1
-        else:
-            rederive_bad.append({"knowledge_id": u.get("knowledge_id"), "problems": problems})
+    tgt_ids = {json.loads(ln).get("knowledge_id") for ln in
+               kpath.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    pkg_ids = set(imp.get("imported", [])) | set(imp.get("skipped_already_present", []))
+    coverage_missing = sorted(k for k in pkg_ids if k not in tgt_ids)
+    conflicts = imp.get("conflicts_target_kept", [])
+    # (3) packaged tests are untrusted input: they are never re-derived
+    # or executed here.
+    test_rederivation = {"status": "skipped_untrusted_package_tests",
+                         "validated_checked": 0, "rederived_ok": 0,
+                         "failed": []}
     package_integrity = {
         "kind": "tag_remeasurement",
         "note": ("Deterministic re-measurement of the STORED package under a "
                  "new model label. It proves the package survived the move; "
                  "it does NOT measure the new model's fresh answers — see "
-                 "fresh_model_capability."),
-        "blind_bank": {"status": "checked" if blind_available else "skipped",
+                 "fresh_model_capability. Imported units are informational "
+                 "CANDIDATEs; package test records are never executed."),
+        "blind_bank": {"status": "smoke-checked" if blind_available else "skipped",
+                       "scope": "public grader smoke check only — not a capability claim",
                        "reason": blind_reason,
                        "perfect_total": perfect.get("total"),
                        "wrong_total": wrong.get("total"),
                        "n_items": perfect.get("n_items")},
-        "unit_preservation": {"package_units": manifest.get("unit_count"),
-                              "target_units": len(tgt_units),
-                              "target_validated": len(tgt_validated),
-                              "preserved": len(tgt_units) == manifest.get("unit_count")},
-        "test_rederivation": {"validated_checked": len(tgt_validated),
-                              "rederived_ok": rederive_ok,
-                              "failed": rederive_bad},
+        "unit_preservation": {"package_units": imp.get("package_unit_count"),
+                              "imported": len(imp.get("imported", [])),
+                              "skipped_already_present": len(imp.get("skipped_already_present", [])),
+                              "conflicts": len(conflicts),
+                              "coverage_missing": coverage_missing,
+                              "preserved": (not coverage_missing and not conflicts)},
+        "test_rederivation": test_rederivation,
         "audit_summary": aud.get("summary"),
-        "preserved": (len(tgt_units) == manifest.get("unit_count")
-                      and rederive_ok == len(tgt_validated)
-                      and not rederive_bad
+        "preserved": (not coverage_missing and not conflicts
                       and (not blind_available or blind_ok)),
     }
     # --- (B) fresh-model capability: only from fresh answers -----------
@@ -2989,15 +3063,14 @@ def cmd_retest_pack(args):
            "unit_preservation": package_integrity["unit_preservation"],
            "test_rederivation": package_integrity["test_rederivation"],
            "audit_summary": aud.get("summary"),
-           "score_delta_model_change": 0.0,
+           "score_delta_model_change": None,
            "score_delta_fresh_model": fresh.get("delta"),
-           "delta_basis": ("score_delta_model_change is the TAG "
-                           "re-measurement delta (section package_integrity): "
-                           "blind-bank grades and test re-derivation are "
-                           "deterministic functions of the package + standard "
-                           "tables + adapter tables, so the same package scores "
-                           "identically under both labels. The fresh-model "
-                           "delta is score_delta_fresh_model (section "
+           "delta_basis": ("score_delta_model_change is null: no deterministic "
+                           "capability delta is asserted — packaged tests are "
+                           "untrusted and are never re-executed, and a tag "
+                           "change alone cannot be measured without fresh "
+                           "answers. The fresh-model delta is "
+                           "score_delta_fresh_model (section "
                            "fresh_model_capability) and is null unless fresh "
                            "answers were supplied."),
            "retested_at": now_iso()}
@@ -3012,7 +3085,8 @@ def cmd_first_run(args):
     """Run the mandatory first-run flow (core/firstrun.py). Exit 0 when
     the workspace is initialized, 2 otherwise."""
     return firstrun_api.run_first_run(
-        executor_version=EXECUTOR_VERSION, lang=getattr(args, "lang", None))
+        executor_version=EXECUTOR_VERSION, lang=getattr(args, "lang", None),
+        reconfigure=getattr(args, "reconfigure", False))
 
 
 def cmd_first_run_status(_args):
@@ -3028,7 +3102,7 @@ def main():
     p.add_argument("--workspace", default=None,
                    help="workspace root (default: $AUTOLEARN_BASE or ~/workspace/autolearn)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("probe")
+    pr_ = sub.add_parser("probe"); pr_.add_argument("--no-live", action="store_true", help="skip the public network fetch and the live web_search tier (reported unknown, no egress opened)")
     sub.add_parser("standards")
     v = sub.add_parser("validate"); v.add_argument("contract")
     c = sub.add_parser("create-run"); c.add_argument("contract"); c.add_argument("--run-id"); c.add_argument("--force", action="store_true")
@@ -3074,7 +3148,7 @@ def main():
     qz = sub.add_parser("quarantine"); qz.add_argument("--domain", required=True); qz.add_argument("--knowledge-id", required=True); qz.add_argument("--reason")
     rv = sub.add_parser("revoke"); rv.add_argument("--domain", required=True); rv.add_argument("--knowledge-id", required=True); rv.add_argument("--reason", required=True)
     tc = sub.add_parser("transfer-check"); tc.add_argument("--evidence", required=True, help="R8-B: JSON file with a transfer_evidence record (or list); verifies sealed / retrieval-zero-hit / generation evidence (core/transfer.py)")
-    fr = sub.add_parser("first-run"); fr.add_argument("--lang", default=None, choices=["en", "zh"], help="question language (default: from LANG/LC_ALL; en_ -> English, otherwise Chinese)")
+    fr = sub.add_parser("first-run"); fr.add_argument("--lang", default=None, choices=["en", "zh"], help="question language (default: from LANG/LC_ALL; en_ -> English, otherwise Chinese)"); fr.add_argument("--reconfigure", action="store_true", help="lock the current receipt and answer the first-run prompt again (remedy for a stale receipt)")
     sub.add_parser("first-run-status")
     args = p.parse_args()
     if getattr(args, "workspace", None):
@@ -3090,28 +3164,37 @@ def main():
     # Every command passes through here, including run-loop children
     # re-invoked via _child_argv (they carry --workspace and are
     # re-checked); in-process cmd_* calls bypass only by design.
-    if args.cmd in firstrun_api.LOCKED_COMMANDS:
-        _block = firstrun_api.gate_check(args.cmd, args)
-        if _block is not None:
-            _code, _msg = _block
-            print(_msg, file=sys.stderr)
-            return _code
-    fn = {"probe": cmd_probe, "standards": cmd_standards, "validate": cmd_validate, "create-run": cmd_create_run,
-          "ingest": cmd_ingest, "commit": cmd_commit, "knowledge": cmd_knowledge,
-          "step": cmd_step, "enqueue": cmd_enqueue, "cancel": cmd_cancel,
-          "status": cmd_status, "eval": cmd_eval, "publish": cmd_publish,
-          "apply": cmd_apply, "report": cmd_report, "expand": cmd_expand,
-          "compare": cmd_compare, "audit": cmd_audit, "finalize": cmd_finalize,
-          "promote": cmd_promote, "run-loop": cmd_run_loop, "regress": cmd_regress,
-          "decision-request": cmd_decision_request,
-          "submit-proposal": cmd_submit_proposal,
-          "grade-live": cmd_grade_live, "quarantine": cmd_quarantine,
-          "revoke": cmd_revoke, "export-pack": cmd_export_pack,
-          "transfer-check": cmd_transfer_check,
-          "import-pack": cmd_import_pack, "retest-pack": cmd_retest_pack,
-          "first-run": cmd_first_run,
-          "first-run-status": cmd_first_run_status}[args.cmd]
-    return fn(args)
+    # Managed-namespace failures — in the gate AND in the command — are
+    # a clean refusal (JSON, exit 2), never a traceback or a write
+    # outside the workspace.
+    try:
+        if args.cmd in firstrun_api.LOCKED_COMMANDS:
+            _block = firstrun_api.gate_check(args.cmd, args)
+            if _block is not None:
+                _code, _msg = _block
+                print(_msg, file=sys.stderr)
+                return _code
+        fn = {"probe": cmd_probe, "standards": cmd_standards, "validate": cmd_validate, "create-run": cmd_create_run,
+              "ingest": cmd_ingest, "commit": cmd_commit, "knowledge": cmd_knowledge,
+              "step": cmd_step, "enqueue": cmd_enqueue, "cancel": cmd_cancel,
+              "status": cmd_status, "eval": cmd_eval, "publish": cmd_publish,
+              "apply": cmd_apply, "report": cmd_report, "expand": cmd_expand,
+              "compare": cmd_compare, "audit": cmd_audit, "finalize": cmd_finalize,
+              "promote": cmd_promote, "run-loop": cmd_run_loop, "regress": cmd_regress,
+              "decision-request": cmd_decision_request,
+              "submit-proposal": cmd_submit_proposal,
+              "grade-live": cmd_grade_live, "quarantine": cmd_quarantine,
+              "revoke": cmd_revoke, "export-pack": cmd_export_pack,
+              "transfer-check": cmd_transfer_check,
+              "import-pack": cmd_import_pack, "retest-pack": cmd_retest_pack,
+              "first-run": cmd_first_run,
+              "first-run-status": cmd_first_run_status}[args.cmd]
+        return fn(args)
+    except WorkspacePathError as e:
+        print(json.dumps({"ok": False,
+                          "error": f"managed-path refusal: {e}"},
+                         ensure_ascii=False))
+        return 2
 
 if __name__ == "__main__":
     raise SystemExit(main())

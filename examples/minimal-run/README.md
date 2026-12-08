@@ -2,8 +2,10 @@
 
 A from-zero learning example that runs in about four minutes,
 in three isolated workspaces, without touching any real AutoLearn state.
-Everything it does is recorded in `EXECUTION-TRACE.log` (2534 lines,
-every command and its full output).
+The `EXECUTION-TRACE.log` and `minimal-demo.kpack.zip` shipped here are
+HISTORICAL artifacts of an earlier run (executor 1.1.0-r10, before the
+RC1 hardening) — they are never overwritten; a new run writes its own
+trace and pack inside its fresh work root.
 
 ## What it learns
 
@@ -24,40 +26,59 @@ practice (checked against the jrpg adapter's chord table).
 bash run.sh
 ```
 
-`run.sh` builds two isolated homes under a fresh temporary work root
-(`mktemp -d` under `${TMPDIR:-/tmp}` by default; override with
-`MINIMAL_WORK_ROOT`, or individual homes with `MINIMAL_MH` /
-`MINIMAL_MH2` / `MINIMAL_MH3`). It takes its code from the tree the
-script ships in (override with `AUTOLEARN_SRC`) and writes nothing
-into that tree's state directories (RC1-A: no path is hard-coded to
-the real tree any more). It then:
+`run.sh` is INTERACTIVE ONLY: it refuses to start without a TTY on
+stdin (`Run this example interactively and answer each first-run
+prompt yourself.`), and each `first-run` prompt is shown directly —
+nothing is piped or answered for you; answer every prompt yourself,
+each is a separate decision. Under the manual-only installer policy
+a "Yes" installs nothing (every dependency is installed by the host
+owner, never by the flow).
 
-1. `probe` in the isolated learning home (expect 11 ok / 2 unknown /
-   6 failed — `yt-dlp` missing on a fresh home — and
-   `host_mode: persistent-slice`).
-1b. `first-run` in the same home (RC1-GATE, 1.1.0-r10): an explicit
-    “是” piped on stdin installs the missing `yt-dlp` into the
-    home-local venv and verifies it; retried once if the live check
-    fails on egress.
+It builds the isolated homes inside a FRESH `mktemp -d` work root
+(under `${TMPDIR:-/tmp}` by default; `MINIMAL_WORK_ROOT` chooses the
+parent but must not be the source tree or inside it). `MINIMAL_MH` /
+`MINIMAL_MH2` / `MINIMAL_MH3` are rejected if set — a caller can never
+point a home at a pre-existing directory, and the script contains no
+`rm -rf`. It clears inherited `AUTOLEARN_BASE` and `AUTOLEARN_WORKSPACE`
+and pins each executor command with `--workspace`. All
+output — `EXECUTION-TRACE.log` and `minimal-demo.kpack.zip` — lands in
+the new work root, never next to this script. It takes its code from
+the tree the script ships in (override with `AUTOLEARN_SRC`) and writes
+nothing into that tree's state directories. It then:
+
+1. `probe --no-live` in the isolated learning home (no egress is
+   opened; `yt-dlp` missing on a fresh home).
+1b. `first-run` in the same home — the gate prompts directly; answer
+    yourself. Yes or No are both valid demo answers: under manual-only
+    policy nothing is installed either way.
 2. Ingests the seed (`ingest --kind local`).
 3. Generates a contract with `bin/intent.py`, then confirms the DRAFT
-   (see "Two findings" below).
+   (see "findings" below).
 4. `validate` → `create-run` → enqueues all 6 steps.
 5. `run-loop --segment-steps 3` → pauses with `SEGMENT_END` after 3
    steps; `status`; `run-loop` again → resumes and drains the queue.
 6. `finalize` → `GOAL_COVERED`; `report`; `knowledge`; `audit`.
-7. `export-pack` → `minimal-demo.kpack.zip` (also shipped as
-   `../packages/minimal-demo-1.1.0-r10.kpack.zip`).
-8. In a second isolated home: `first-run` again (piped “是”), then
+7. `export-pack` → `$WORK_ROOT/minimal-demo.kpack.zip`.
+8. In a second isolated home: `first-run` again (your answer), then
    `import-pack` → `knowledge` → `audit` → `retest-pack`.
-9. Negative test: a tampered copy of the pack is refused on import.
-10. New-style isolation (§12): `probe` and `ingest` under
-    `--workspace` (fresh directory, real `$HOME`) and under
-    `AUTOLEARN_BASE`, asserting the seed lands in the given workspace
-    and not in the real tree; `first-run --workspace` (piped “是”)
-    precedes the `ingest` there.
+9. Negative test: a tampered copy of the pack must be refused on
+   import — the script aborts if it is unexpectedly accepted.
+10. New-style isolation (§12): after offline probe and interactive
+    first-run, ingest with an explicit workspace and a conflicting
+    `AUTOLEARN_BASE` inside the scratch root. The script aborts unless
+    the seed is in the explicit workspace and no seed directory was
+    created in the conflicting one.
 
-## Measured results (2026-12-08, executor 1.1.0-r10; RC1-GATE regeneration re-run, wall 3m55s)
+## Measured results (historical: 2026-12-08, executor 1.1.0-r10, pre-hardening)
+
+The numbers below describe the shipped historical trace, not the
+current hardening behaviour: since then, `first-run` no longer installs
+anything (manual-only policy), imported units land as CANDIDATE /
+UNVERIFIED instead of keeping packaged VALIDATED status, `retest-pack`
+reports `skipped_untrusted_package_tests` rather than re-deriving
+packaged tests, and the strict pack verifier rejects more malformed
+shapes. Re-running the script today produces equivalent flow but these
+specific claims differ accordingly.
 
 - `finalize`: `GOAL_COVERED` — g-violin-range UNDERSTOOD,
   g-cello-range UNDERSTOOD, g-c-major VALIDATED (above its PRACTICED

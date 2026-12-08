@@ -103,7 +103,7 @@ def run_probes(workspace=None, live=True, live_video=False,
     if workspace:
         os.environ["AUTOLEARN_BASE"] = str(Path(workspace).expanduser())
     from core import hostcap as hostcap_api
-    from core.ioutil import BASE, RUNS, DOMAINS, atomic_write, load_json
+    from core.ioutil import BASE, RUNS, DOMAINS, atomic_write, load_json, workspace_path
 
     results = []
 
@@ -296,42 +296,46 @@ def run_probes(workspace=None, live=True, live_video=False,
                               None, "skipped (pass --live-video to run the real subtitle fetch)"))
 
     # --- persistence: atomic write + readback hash -----------------
+    # Scratch lives in an exclusive TemporaryDirectory inside the
+    # workspace — a fixed named probe dir could delete legitimate
+    # pre-existing assets, so it was removed. The managed roots are
+    # validated for symlinks before any write; nothing pre-existing is
+    # ever removed (no rmtree anywhere).
     try:
-        probe_dir = RUNS / "_doctor-probe"
-        probe_dir.mkdir(parents=True, exist_ok=True)
-        rec = {"probe": "doctor-persistence", "at": _now(), "step_index": 1}
-        h = atomic_write(probe_dir / "checkpoint.json", rec)
-        back = load_json(probe_dir / "checkpoint.json")
-        import hashlib
-        ok = back.get("step_index") == 1 and hashlib.sha256(
-            json.dumps(back, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")).hexdigest() == h
-        ok = bool(ok) and not fail("persistence")
-        results.append(_probe("persistence", "atomic write + readback hash verify", "required", ok,
-                              f"checkpoint round-trip in {probe_dir}: readback_ok={ok}",
-                              {"workspace": str(BASE)}))
+        base = BASE.resolve()
+        workspace_path(base / "runs", base=base)
+        workspace_path(base / "domains", base=base)
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".doctor-", dir=base) as td:
+            probe_dir = Path(td)
+            rec = {"probe": "doctor-persistence", "at": _now(), "step_index": 1}
+            h = atomic_write(probe_dir / "checkpoint.json", rec)
+            back = load_json(probe_dir / "checkpoint.json")
+            import hashlib
+            ok = back.get("step_index") == 1 and hashlib.sha256(
+                json.dumps(back, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")).hexdigest() == h
+            ok = bool(ok) and not fail("persistence")
+            results.append(_probe("persistence", "atomic write + readback hash verify", "required", ok,
+                                  f"checkpoint round-trip in scratch dir under {base}: readback_ok={ok}",
+                                  {"workspace": str(BASE)}))
+            # --- knowledge persistence: write + read back a scratch unit ---
+            try:
+                unit = {"knowledge_id": "k-doctor-probe-1", "claim": "doctor probe claim (scratch, deleted after readback)",
+                        "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
+                (probe_dir / "knowledge.jsonl").write_text(json.dumps(unit, ensure_ascii=False) + "\n", encoding="utf-8")
+                back2 = [json.loads(ln) for ln in (probe_dir / "knowledge.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+                ok2 = len(back2) == 1 and back2[0]["knowledge_id"] == "k-doctor-probe-1" and not fail("knowledge_persist")
+                results.append(_probe("knowledge_persist", "knowledge unit written and read back", "required", ok2,
+                                      f"scratch knowledge file: wrote 1 unit, read back {len(back2)} with matching id",
+                                      {"scratch": True}))
+            except Exception as e:
+                results.append(_probe("knowledge_persist", "knowledge unit written and read back", "required",
+                                      False, f"knowledge probe failed: {e}"[:200]))
     except Exception as e:
         results.append(_probe("persistence", "atomic write + readback hash verify", "required",
                               False, f"persistence probe failed: {e}"[:200]))
-    finally:
-        shutil.rmtree(RUNS / "_doctor-probe", ignore_errors=True)
-
-    # --- knowledge persistence: write + read back a scratch unit ---
-    try:
-        dom = DOMAINS / "doctor-probe"
-        dom.mkdir(parents=True, exist_ok=True)
-        unit = {"knowledge_id": "k-doctor-probe-1", "claim": "doctor probe claim (scratch, deleted after readback)",
-                "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
-        (dom / "knowledge.jsonl").write_text(json.dumps(unit, ensure_ascii=False) + "\n", encoding="utf-8")
-        back = [json.loads(ln) for ln in (dom / "knowledge.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
-        ok = len(back) == 1 and back[0]["knowledge_id"] == "k-doctor-probe-1" and not fail("knowledge_persist")
-        results.append(_probe("knowledge_persist", "knowledge unit written and read back", "required", ok,
-                              f"scratch domain doctor-probe: wrote 1 unit, read back {len(back)} with matching id",
-                              {"domain": "doctor-probe"}))
-    except Exception as e:
         results.append(_probe("knowledge_persist", "knowledge unit written and read back", "required",
                               False, f"knowledge probe failed: {e}"[:200]))
-    finally:
-        shutil.rmtree(DOMAINS / "doctor-probe", ignore_errors=True)
 
     # --- local-table model adapter: answers + refuses --------------
     try:
@@ -376,7 +380,7 @@ def run_probes(workspace=None, live=True, live_video=False,
                               {"path": str(path)}))
 
     # --- hostcap (reused verbatim, not re-implemented) -------------
-    host = hostcap_api.snapshot()
+    host = hostcap_api.snapshot(live=live)
     results.append(_probe("hostcap", "hostcap snapshot (tiers + degraded)", "host_native",
                           True, f"host_mode={host['host_mode']}; degraded={host['degraded']}",
                           {"host_mode": host["host_mode"], "degraded": host["degraded"],

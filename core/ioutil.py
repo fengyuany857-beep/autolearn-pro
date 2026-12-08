@@ -9,8 +9,28 @@ creating the old adapter -> executor import cycle.
 import hashlib
 import json
 import os
+import re
 import sys
+import tempfile
 from pathlib import Path
+
+
+class WorkspacePathError(ValueError):
+    """A managed-namespace path or identifier failed validation:
+    the operation must be refused, not redirected."""
+
+
+def identifier(value, label, *, namespaced=False):
+    """Return `value` iff it is a safe identifier for a managed-namespace
+    name (domain, run, seed, contract, adapter basename): ASCII
+    alphanumerics, '_' and '-' only, <= 128 chars. With namespaced=True,
+    '::'-separated segments are also allowed (knowledge/test ids).
+    Anything else raises WorkspacePathError."""
+    pattern = (r"[A-Za-z0-9_-]+(?:::[A-Za-z0-9_-]+)*" if namespaced
+               else r"[A-Za-z0-9_-]+")
+    if isinstance(value, str) and len(value) <= 128 and re.fullmatch(pattern, value):
+        return value
+    raise WorkspacePathError(f"invalid {label}")
 
 
 def _default_base():
@@ -101,18 +121,83 @@ def load_json(p):
         return json.load(f)
 
 
-def atomic_write(path, obj):
-    """Write JSON atomically (temp + os.replace) then read back and verify hash."""
+def workspace_path(root, *parts, base=None):
+    """Resolve a path inside the managed workspace namespace and refuse
+    anything unsafe. `root` is a fixed child of the canonical base
+    (e.g. DOMAINS/RUNS/SEEDS under BASE; `base` overrides the canonical
+    root for a caller-managed workspace that is not the global BASE);
+    `parts` are trusted literals or identifier() output — never raw
+    caller input.
+
+    Checks (in order): root is a child of canonical BASE; every
+    component is a non-empty, non-dot literal with no separator; the
+    lexical candidate stays under BASE; the fully resolved path equals
+    the lexical candidate (no hidden resolution); and every component
+    from BASE down — existing or dangling — is not a symlink. A
+    non-existing leaf is fine. Raises WorkspacePathError on any
+    violation. This is a pre-write check only: it makes no claim
+    against a process concurrently mutating the directories."""
+    canon_base = Path(base if base is not None else BASE).resolve()
+    root_p = Path(root)
+    try:
+        rel_root = root_p.relative_to(canon_base)
+    except ValueError:
+        raise WorkspacePathError(f"managed root escapes workspace: {root_p}")
+    if not rel_root.parts:
+        raise WorkspacePathError(f"managed root must be a child of BASE: {root_p}")
+    comps = []
+    for p in parts:
+        s = str(p)
+        if s in ("", ".", "..") or "/" in s or "\\" in s or "\x00" in s:
+            raise WorkspacePathError(f"unsafe path component {s!r}")
+        comps.append(s)
+    candidate = root_p.joinpath(*comps) if comps else root_p
+    try:
+        rel = candidate.relative_to(canon_base)
+    except ValueError:
+        raise WorkspacePathError(f"path escapes workspace: {candidate}")
+    if candidate.resolve() != candidate:
+        raise WorkspacePathError(f"path resolves through a link: {candidate}")
+    node = canon_base
+    for part in rel.parts:
+        node = node / part
+        if node.is_symlink():
+            raise WorkspacePathError(f"symlink component rejected: {node}")
+    return candidate
+
+
+def atomic_write_text(path, text):
+    """Atomically write `text` to `path` (exclusive-name temp file in the
+    target directory + os.replace) then read back and verify the hash.
+    Only this call's own temporary file is ever removed."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,
+                                         prefix=".autolearn-",
+                                         delete=False, mode="w",
+                                         encoding="utf-8") as f:
+            tmp = Path(f.name)
+            f.write(text)
+        os.replace(tmp, path)
+        tmp = None
+        back = path.read_text(encoding="utf-8")
+        if sha256_text(back) != sha256_text(text):
+            raise RuntimeError(f"readback verify failed for {path}")
+        return sha256_text(text)
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def atomic_write(path, obj):
+    """Write JSON atomically (temp + os.replace) then read back and verify hash."""
     text = json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True)
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
-    back = path.read_text(encoding="utf-8")
-    if sha256_text(back) != sha256_text(text):
-        raise RuntimeError(f"readback verify failed for {path}")
-    return sha256_text(text)
+    return atomic_write_text(path, text)
 
 
 def append_jsonl(path, obj):

@@ -43,20 +43,22 @@ Fallback: an unknown domain_id loads `generic_research` (objective
 corroboration checks only). A domain never crashes the core for want of
 an adapter module.
 """
-import importlib
-import sys
+import importlib.util
+import json
 from pathlib import Path
 
-from core.ioutil import ADAPTERS, BASE, DOMAINS
+from core.ioutil import (ADAPTERS, BASE, DOMAINS, WorkspacePathError,
+                         identifier, sha256_text, workspace_path)
 
-_REGISTRY = {}  # domain_id -> module name; explicit registrations only.
+_REGISTRY = {}  # domain_id -> module basename; explicit registrations only.
 
 
 def register_adapter(domain_id, module_name):
     """Register a domain adapter explicitly (used by tests and by future
     domains whose module name does not follow the domain_id convention).
-    Registration is in-memory and never persists: production loading is
-    always by convention (domain_id with '-' -> '_') or the generic fallback."""
+    Registration is in-memory and never persists, and the value is a
+    module BASENAME resolved by exact file lookup only — never an
+    arbitrary import string."""
     _REGISTRY[domain_id] = module_name
 
 
@@ -66,57 +68,114 @@ def register_adapter(domain_id, module_name):
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
 _INSTALL_ADAPTERS = _INSTALL_ROOT / "adapters"
 
+# Package-origin adapter hints (imported packs record a source domain id)
+# may ONLY ever name one of these shipped adapters — the hint selects a
+# stock file, it is never used to look up arbitrary code.
+STOCK_DOMAIN_ADAPTERS = {
+    "generic-research": "generic_research",
+    "generic_research": "generic_research",
+    "jrpg-orchestration": "jrpg_orchestration",
+    "jrpg_orchestration": "jrpg_orchestration",
+    "interval-check": "interval_check",
+    "interval_check": "interval_check",
+    "programming": "programming",
+}
+
+
+def _adapter_file(name):
+    """Exact file lookup for a validated adapter basename: the workspace
+    adapters/ directory first (workspace-provided adapters are locally
+    trusted code, chosen by the host owner — not executable data), then
+    the shipped adapters/ tree. Returns a Path or None. A symlinked or
+    non-regular candidate is never used."""
+    base = identifier(name, "adapter name")
+    # Workspace adapters/ first (locally trusted code chosen by the host
+    # owner): the candidate is validated through the managed-path helper,
+    # so a symlinked adapters/ dir or adapter file is refused.
+    try:
+        f = workspace_path(ADAPTERS, base + ".py")
+        if f.is_file():
+            return f
+    except (WorkspacePathError, OSError):
+        pass
+    # Shipped adapters/ next: the resolved path must equal itself — a
+    # symlinked parent directory is never accepted either.
+    try:
+        f = _INSTALL_ADAPTERS / (base + ".py")
+        if f.is_file() and not f.is_symlink() and f.resolve() == f:
+            return f
+    except OSError:
+        pass
+    return None
+
+
+def _load_module(path):
+    """Load one adapter file under a unique module name derived from its
+    path — never through sys.path or an import string."""
+    spec = importlib.util.spec_from_file_location(
+        "autolearn_adapter_" + sha256_text(str(Path(path).resolve()))[:16],
+        str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 def load_adapter(domain_id):
     """Load the adapter module for a domain. Convention first, explicit
-    registry second, generic_research fallback last. Never raises for an
-    unknown domain: the fallback keeps the run working (with weaker checks,
-    recorded in the step result, not silently upgraded).
+    registry second, stock package-origin hint third, generic_research
+    fallback last. Never raises for an unknown domain: the fallback keeps
+    the run working (with weaker checks, recorded in the step result, not
+    silently upgraded).
 
-    RC1-A (chosen option (a), search-path repair): the workspace adapters/
-    is searched FIRST, so a workspace-installed adapter always wins; the
-    install tree adapters/ is the fallback, so a code-less workspace
-    (--workspace / AUTOLEARN_BASE pointing at a fresh directory) still
-    imports the stock adapters instead of crashing with
-    ModuleNotFoundError: No module named 'generic_research' (R8).
-    Strictly "workspace-only" loading cannot satisfy that: with no
-    adapters in the workspace there would be nothing to load, and
-    auto-copying code into the data workspace would re-couple install
-    and data -- the exact coupling this fix removes. Install directory,
-    adapter directory and data workspace are therefore three separate
-    things: code lives in the install tree, user adapters may override
-    from the workspace, data lives in the workspace.
+    Loading is an exact-file lookup, not a name import: the domain string
+    is validated as an identifier, converted to a module basename, and
+    resolved to an existing regular .py under the workspace adapters/
+    (locally trusted code) or the shipped adapters/ tree only. A domain
+    id can therefore never name an arbitrary module on sys.path.
     """
-    # Inserted in reverse so the final order is workspace adapters first,
-    # workspace root second, install-tree adapters last (fallback).
-    for p in (str(_INSTALL_ADAPTERS), str(BASE), str(ADAPTERS)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
-    name = _REGISTRY.get(domain_id) or domain_id.replace("-", "_")
-    try:
-        return importlib.import_module(name)
-    except Exception:
-        pass
-    # Ported domain: an imported knowledge package records the source
-    # domain whose adapter judges its content (see core/kpack import_pack).
-    # The hint is consulted ONLY when the target has no adapter of its own
-    # (a domain's own adapter module always wins); without it a jrpg
-    # package imported into a fresh domain is judged by the generic
-    # fallback adapter, whose overlap vocabulary does not know
-    # orchestration terms — the live symptom was a 42-problem audit on
-    # content that audits clean at home.
-    try:
-        import json
-        manifest = json.loads((DOMAINS / domain_id / "manifest.json").read_text(encoding="utf-8"))
-        hint = manifest.get("adapter_from_domain")
-    except Exception:
-        hint = None
-    if hint and hint != domain_id:
+    name = _REGISTRY.get(domain_id)
+    if name is not None:
         try:
-            return load_adapter(hint)
-        except Exception:
-            pass
-    return importlib.import_module("generic_research")
+            f = _adapter_file(name)
+        except WorkspacePathError:
+            f = None
+        if f is not None:
+            return _load_module(f)
+    else:
+        conv = None
+        if isinstance(domain_id, str):
+            try:
+                conv = identifier(domain_id.replace("-", "_"), "domain id")
+            except WorkspacePathError:
+                conv = None
+        if conv is not None:
+            f = _adapter_file(conv)
+            if f is not None:
+                return _load_module(f)
+        # Ported domain: an imported knowledge package records the source
+        # domain whose adapter judges its content (see core/kpack
+        # import_pack). The hint is consulted ONLY when the target has no
+        # adapter of its own, and ONLY through the fixed stock table — a
+        # package manifest can never steer loading to arbitrary code.
+        # The manifest lives under the domain's own id (hyphens kept),
+        # not the module basename.
+        if conv is not None:
+            try:
+                mpath = workspace_path(
+                    DOMAINS, identifier(domain_id, "domain id"),
+                    "manifest.json")
+                manifest = json.loads(mpath.read_text(encoding="utf-8"))
+                hint = manifest.get("adapter_from_domain")
+            except Exception:
+                hint = None
+            stock = (STOCK_DOMAIN_ADAPTERS.get(hint)
+                     if isinstance(hint, str) else None)
+            if stock and stock != conv:
+                f = _INSTALL_ADAPTERS / (stock + ".py")
+                if f.is_file() and not f.is_symlink():
+                    return _load_module(f)
+    f = _INSTALL_ADAPTERS / "generic_research.py"
+    return _load_module(f)
 
 
 def default_seed_id(contract, adapter):

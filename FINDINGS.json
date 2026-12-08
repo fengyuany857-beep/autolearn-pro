@@ -1,0 +1,29 @@
+{
+  "baseline": "6e4d23ea8440fdb3fdfe740d2ff4e337909d50f5",
+  "statuses_describe_baseline": true,
+  "verification_owner": "Muse independent verifier",
+  "findings": [
+    {"id": "P0-01", "severity": "P0", "status": "CONFIRMED", "method": "static", "title": "Programming subprocess has no trusted isolation", "source": "adapters/programming.py:24-95"},
+    {"id": "P0-02", "severity": "P0", "status": "CONFIRMED", "method": "static", "title": "Imported identifiers cross the managed path boundary", "source": "core/kpack.py:623-629,687-711"},
+    {"id": "P1-01", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Package verdict misses mandatory checks and import reopens the input", "source": "core/kpack.py:491-622"},
+    {"id": "P1-02", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Imported evidence may retain validation without independent local proof", "source": "core/kpack.py:643-671"},
+    {"id": "P1-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Example supplies consent on operator's behalf", "source": "examples/minimal-run/run.sh:82-101"},
+    {"id": "P1-04", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Stored authorization is not bound to dependency scope and cannot be refreshed", "source": "core/firstrun.py:744-753,983-1022"},
+    {"id": "P1-05", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Example resolves wrong root and may delete pre-existing directories", "source": "examples/minimal-run/run.sh:40-69,114-123,245-249"},
+    {"id": "A-01", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Adapter discovery crosses data and trusted code namespaces", "source": "core/domain.py:90-119"},
+    {"id": "A-02", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Dependency overrides affect production installation targets", "source": "core/firstrun.py:121-144,275-303,866-898"},
+    {"id": "A-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "External requests lack destination and download boundaries", "source": "core/research_tools.py:229-258;bin/autolearn.py:485-490"},
+    {"id": "A-04", "severity": "P1", "status": "HYPOTHESIS", "method": "static", "title": "External material may influence authorization decisions in model host", "source": "bin/autolearn.py:1446-1554"},
+    {"id": "A-05", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Doctor offline mode still reaches the live host capability probe", "source": "bin/doctor.py:378-383;core/hostcap.py:165-175,202-208"},
+    {"id": "A-06", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Persistence probes clean up fixed workspace directories they may not own", "source": "bin/doctor.py:298-333;core/hostcap.py:85-119"},
+    {"id": "B-01", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Local commit accepts caller-supplied trust zone", "source": "bin/autolearn.py:746-805,1973-1975"},
+    {"id": "B-02", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Out-of-order revocation lacks a tombstone", "source": "core/kpack.py:675-684"},
+    {"id": "B-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Cross-file persistence has no transaction or crash rollback", "source": "core/kpack.py:621-625,687-759;bin/autolearn.py:2030-2059"},
+    {"id": "B-04", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Passed-step index does not bind evidence to a domain and exact unit", "source": "bin/autolearn.py:703-722,1986-2005;bin/immunity.py:756-805"},
+    {"id": "B-05", "severity": "P1", "status": "HYPOTHESIS", "method": "static", "title": "Caller-supplied cost class may misclassify future paid operations", "source": "bin/autolearn.py:998-1007"},
+    {"id": "B-06", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Holdout leak check compares unlike representations", "source": "bin/autolearn.py:2193-2200"},
+    {"id": "C-01", "severity": "P1", "status": "CONFIRMED", "method": "tracked_files", "title": "Tracked bank and reference answers cannot be an independent blind test", "source": "blind/questions.json;blind/answers.json;blind/practice/"},
+    {"id": "C-02", "severity": "P1", "status": "CONFIRMED", "method": "tracked_files", "title": "No tracked LICENSE/COPYING/NOTICE file in baseline", "source": "repository root"},
+    {"id": "C-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Example trace and historical tests retain development-path references", "source": "examples/minimal-run/EXECUTION-TRACE.log;tests/test_r7b.py:43;tests/test_r8a.py:53-64"}
+  ]
+}

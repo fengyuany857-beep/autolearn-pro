@@ -178,17 +178,22 @@ yourself (coordinator ruling G2, 2026-12-08).
 
 **What you will see.** The flow first checks whether this workspace
 already has a first-run state, then shows you the dependency and
-authorization list for this host: which components are present, which
-are missing and installable, and which are missing and need a manual
-step. The list is built from `dependencies.json` (manifest v1, 24
-entries) and measured with Doctor's functional probes
-(`bin/doctor.py`, reusing `core/hostcap.snapshot()`) — a component is
-shown as present only after a real functional probe passes, not
-because a file exists or an import succeeds. For each missing
-component the display names its source, its purpose, and the
-permissions the install would need, so you can judge the authorization
-before answering. Paid or system-level components never appear as
-installable: if one is listed at all it is marked not installable.
+authorization list for this host: which components are present and
+which are missing. The list is built from `dependencies.json`
+(manifest v1, 24 entries) as descriptive metadata and measured with
+Doctor's functional probes (`bin/doctor.py`, reusing
+`core/hostcap.snapshot()`) — a component is shown as present only
+after a real functional probe passes, not because a file exists or an
+import succeeds. For each missing component the display names its
+source, its purpose, the permissions an install would need, and its
+manual install instruction. **Nothing is auto-installable (RC1
+hardening):** every dependency is manual-only — the flow never runs
+pip, venv, apt, or any installer, and `bootstrap --allow-install` /
+`--yes` now fail early directing you here. The decision receipt stored
+in the state file is bound to exactly what you were shown (canonical
+manifest path + SHA256, the installer-policy scope hash, the displayed
+plan); if the manifest or scope later changes, the gate reports the
+receipt stale and tells you to re-run `first-run --reconfigure`.
 
 **How to answer.** You are asked one question — whether to install
 the missing dependencies in the displayed scope — and only two
@@ -202,12 +207,14 @@ immediately and the state is unchanged — the gate never guesses.
 A non-interactive caller must pipe an explicit “是” / “否” (or
 Yes/No) on stdin, or run this step in an interactive terminal.
 
-**If you answer “是”.** Only the missing dependencies inside the
-displayed, authorized scope are installed. Each one is then verified
-with a real functional probe (the same Doctor probes). When every
-required item passes, the workspace is marked initialized with
-decision `yes` and the lock lifts. If any required install or
-verification fails, the workspace stays uninitialized, the failure is
+**If you answer “是”.** Nothing is installed — under the manual-only
+policy there is no installable scope. The flow still runs cheap LOCAL
+required re-checks (python executes, fcntl imports, a checkpoint and a
+knowledge row round-trip inside a scratch dir that is deleted on exit);
+no remote request is made solely for initialization. When every
+required check passes, the workspace is marked initialized with
+decision `yes`, `installed: []`, and the lock lifts. If a required
+check fails, the workspace stays uninitialized, the failure is
 recorded, the lock stays on, and you can retry.
 
 **If you answer “否”.** Nothing is installed. The workspace is marked
@@ -223,12 +230,12 @@ exiting 2, and local ingest works normally (coordinator ruling G3,
 2026-12-08). Saying “no” does not uninstall or disable tools you
 already have.
 
-**What “yes” does NOT authorize.** The install consent does not
-authorize paid services, system-level modifications, additional
-permissions, or transmission of private data. Those always need a
-separate authorization. Bootstrap still never installs system
-packages automatically (it prints the exact manual command instead)
-and never touches global configuration.
+**What “yes” does NOT authorize.** The consent authorizes the recorded
+scope only — and under manual-only policy that scope installs nothing.
+It never authorizes paid services, system-level modifications,
+additional permissions, or transmission of private data. Bootstrap
+never installs anything automatically (it prints the exact manual
+commands instead) and never touches global configuration.
 
 **What is still available before / without initialization.**
 Read-only commands are not locked: `probe`, `audit`, `status`,
@@ -240,11 +247,15 @@ deciding. Check the state any time without changing anything:
 python3 bin/autolearn.py first-run-status   # read-only: no install, no state change
 ```
 
-**How to retry.** Re-run `first-run`. After a failure it retries the
-failed items; after a “no” it re-asks (a later “yes” installs and
-verifies the same way). A locked command tells you why on stderr:
-exit 2 with the reason and the `first-run` pointer — do not work
-around it by editing state files (see below).
+**How to retry / re-decide.** Re-run `first-run` (after a failure it
+re-asks; an already-initialized workspace just reports its state and
+writes nothing). To change a completed decision — or after the gate
+tells you the receipt is stale — run `first-run --reconfigure`: the old
+receipt is locked (the state goes back to uninitialized, prior failures
+kept) *before* you are prompted again, so a refused or crashed
+reconfigure never leaves the stale decision standing. A locked command
+tells you why on stderr: exit 2 with the reason and the `first-run`
+pointer — do not work around it by editing state files (see below).
 
 **Per-workspace isolation.** The decision is stored per workspace in
 `<workspace>/.autolearn/first-run.json` (fields: `initialized`,
@@ -262,12 +273,13 @@ contains no pre-initialized state file. The first command that writes
 in a fresh workspace is the first-run flow.
 
 **Before running the worked example.** `examples/minimal-run/run.sh`
-performs the first-run step itself, once per workspace it uses, by
-piping an explicit “是” answer on stdin (the supported non-interactive
-answer; retried once if the live verification inside the flow fails
-on egress). You do not need to run `first-run` before `run.sh`. (The
-10-scenario verification of the gate is complete: 11/11, C group +
-coordinator re-run 2026-12-08; see `CHANGELOG.md` 1.1.0-r10.)
+is interactive only: it refuses to start without a TTY and presents
+each workspace's `first-run` prompt directly — you answer every prompt
+yourself (each is a separate decision; nothing is piped or retried,
+and under the manual-only policy a "Yes" installs nothing). You do not
+need to run `first-run` before `run.sh`. (The 10-scenario verification
+of the gate is complete: 11/11, C group + coordinator re-run
+2026-12-08; see `CHANGELOG.md` 1.1.0-r10.)
 
 ## Probe: what this host can actually do
 

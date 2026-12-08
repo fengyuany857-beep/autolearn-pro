@@ -35,7 +35,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.ioutil import BASE, RUNS, atomic_write, load_json, sha256_text
+from core.ioutil import (BASE, RUNS, atomic_write, load_json,
+                         sha256_text, workspace_path)
 
 UTC = timezone.utc
 
@@ -87,29 +88,32 @@ def _check_persistent_run():
     hash. A 10-hour uninterrupted single session is NOT claimed: on this
     host long runs are slice-based, and the probe records that as a
     degradation, not as a capability."""
-    probe_dir = RUNS / "_hostcap-probe"
+    # Scratch lives in an exclusive TemporaryDirectory inside the
+    # workspace — the old fixed runs/_hostcap-probe dir could delete
+    # legitimate pre-existing assets and is gone for good. The managed
+    # root is symlink-validated before the write; nothing pre-existing
+    # is ever removed (no rmtree).
     try:
-        probe_dir.mkdir(parents=True, exist_ok=True)
-        rec = {"probe": "persistent-run", "at": _now_iso(), "step_index": 1}
-        h = atomic_write(probe_dir / "checkpoint.json", rec)
-        back = load_json(probe_dir / "checkpoint.json")
-        ok = back.get("step_index") == 1 and sha256_text(
-            json.dumps(back, ensure_ascii=False, indent=2, sort_keys=True)) == h
-        return {"available": bool(ok),
-                "detail": ("checkpoint write + readback verify ok (slice+checkpoint "
-                           "persistence); single 10h session NOT available on this host"),
-                "evidence": {"checkpoint": str(probe_dir / "checkpoint.json"),
-                             "readback_ok": bool(ok),
-                             "single_session_10h": False}}
+        import tempfile
+        base = BASE.resolve()
+        workspace_path(base / "runs", base=base)
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".hostcap-", dir=base) as td:
+            probe_dir = Path(td)
+            rec = {"probe": "persistent-run", "at": _now_iso(), "step_index": 1}
+            h = atomic_write(probe_dir / "checkpoint.json", rec)
+            back = load_json(probe_dir / "checkpoint.json")
+            ok = back.get("step_index") == 1 and sha256_text(
+                json.dumps(back, ensure_ascii=False, indent=2, sort_keys=True)) == h
+            return {"available": bool(ok),
+                    "detail": ("checkpoint write + readback verify ok (slice+checkpoint "
+                               "persistence); single 10h session NOT available on this host"),
+                    "evidence": {"checkpoint_scratch": True,
+                                 "readback_ok": bool(ok),
+                                 "single_session_10h": False}}
     except Exception as e:
         return {"available": False, "detail": f"checkpoint round-trip failed: {e}"[:200],
                 "evidence": {}}
-    finally:
-        try:
-            import shutil
-            shutil.rmtree(probe_dir, ignore_errors=True)
-        except Exception:
-            pass
 
 
 def _check_multi_agent():
@@ -162,12 +166,17 @@ _KNOWN_ABSENT = {
 }
 
 
-def probe_capabilities():
+def probe_capabilities(*, live=True):
     """Measure all five tiers with real checks. Returns
-    {"probed_at", "tiers": {name: {available, detail, evidence}}, "extras": ...}."""
+    {"probed_at", "tiers": {name: {available, detail, evidence}}, "extras": ...}.
+    live=False skips the only network-dependent check: web_search is then
+    reported available=None ("not probed"), never silently True/False."""
     tiers = {
         "conversation": _check_conversation(),
-        "web_search": _check_web_search(),
+        "web_search": (_check_web_search() if live else
+                       {"available": None,
+                        "detail": "network probe skipped (--no-live)",
+                        "evidence": {}}),
         "code_execution": _check_code_execution(),
         "persistent_run": _check_persistent_run(),
         "multi_agent": _check_multi_agent(),
@@ -199,9 +208,10 @@ def derive_host_mode(probe):
     return {"host_mode": mode, "degraded": degraded}
 
 
-def snapshot():
-    """One probe + derivation, as stamped into run reports and round records."""
-    probe = probe_capabilities()
+def snapshot(*, live=True):
+    """One probe + derivation, as stamped into run reports and round records.
+    live=False skips the web_search network check (probed offline)."""
+    probe = probe_capabilities(live=live)
     mode = derive_host_mode(probe)
     out = {"probed_at": probe["probed_at"], "host_mode": mode["host_mode"],
            "degraded": mode["degraded"], "tiers": probe["tiers"],

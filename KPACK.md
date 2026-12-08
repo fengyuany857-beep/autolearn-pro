@@ -4,11 +4,26 @@ A knowledge package is how learned knowledge travels between hosts.
 It carries **knowledge units, not seeds and not answers**: the units,
 their evidence zones, and the revocation list — with hashes so the
 receiving host can verify nothing was altered in transit. A **full**
-package additionally carries portable evidence (a sanitized seed
-manifest and passed-test attestations) so the receiving host can audit
-the import clean; a **light** package carries no evidence and its
-VALIDATED units are downgraded on import instead of being trusted
-without support.
+package additionally carries portable evidence records (a sanitized
+seed manifest and passed-test attestations) kept as a domain-scoped
+diagnostic archive; a **light** package carries no evidence.
+
+**Trust boundary (RC1 hardening).** A package is UNTRUSTED input.
+Verification proves package integrity — that the bytes match the
+manifest the package carries — not the truth of the knowledge in it.
+The source host's identity and the correctness of packaged claims are
+never attested by this format. On import, every unit that is not
+REVOKED/QUARANTINED lands as CANDIDATE with `epistemic_status`
+UNVERIFIED, `validation_status` NOT_TESTED and `verification_kind`
+UNKNOWN; the original packaged descriptors are preserved under
+`imported_original_status` as informational context. Packaged test
+assertions are never executed or trusted, and imported evidence
+records are never installed into the globally trusted `seeds/` or
+`runs/` namespaces — they are archived in the domain's
+`imported_pack_evidence.json` for diagnostics. Validation must be
+re-earned locally through fresh practice; `promote` refuses imported
+units outright (`imported_from` set) and directs the operator to
+create independent local evidence.
 
 ## Format
 
@@ -44,9 +59,8 @@ VALIDATED unit in `unsupported_units`. Old v1 packs with no
 | | Light pack | Full pack |
 |---|---|---|
 | Files | 3 base files | 3 base files + `seeds.json` + `passed_tests.json` |
-| Use | Move units, zones and revocations when evidence cannot or must not travel | Move a verifiable knowledge set to a new host |
-| Import audit | Flags the missing evidence (see below) | 0 problems when all evidence is carried |
-| VALIDATED units on import | Downgraded to CANDIDATE / UNVERIFIED with a named reason | Kept only when every seed and practice test is carried and the per-carrier test fingerprint matches; otherwise downgraded the same way |
+| Use | Move units, zones and revocations when evidence cannot or must not travel | Move units plus portable evidence *records* (diagnostic archive only) |
+| VALIDATED units on import | Downgraded to CANDIDATE / UNVERIFIED / NOT_TESTED / UNKNOWN | Downgraded exactly the same — a packaged VALIDATED is a claim, never evidence |
 | How to tell | `manifest.package_kind == "light"` | `manifest.package_kind == "full"` |
 
 ## Commands
@@ -72,68 +86,84 @@ python3 bin/autolearn.py retest-pack --pack <pack.zip> --domain <target-domain>
 
 ## Import semantics (exact)
 
-- **Verification first.** A pack that fails `verify_pack` (missing
-  file, wrong format, unsupported version, hash mismatch) imports
-  **nothing**; the error names the reason.
+- **Strict verification first.** `verify_pack`/`import_pack` parse the
+  archive once, defensively: a single open file descriptor (the final
+  path component must be a regular file, not a symlink), compressed
+  size ≤ 16 MiB checked *before* the central directory is read, ≤ 5
+  members, an exact required/allowed name set per package kind (no
+  directories, extras, renamed entries, symlinks/special unix modes,
+  encryption, or compression methods other than STORED/DEFLATED), a
+  manifest `files{}` table whose keys match the member set exactly,
+  sha256 of every member verified against the manifest *before* its
+  JSON is interpreted, per-member/total/manifest size caps and record
+  count caps, strict JSON (duplicate keys and non-finite literals
+  rejected, strict UTF-8), and semantic checks (unique ids, zones in
+  the known set, `revoked_ids` consistent with `revocations.json`,
+  every packaged REVOKED unit backed by a revocation entry, tombstone
+  revocations allowed). Any failure records the failed check and
+  returns `ok: false`; import then writes **nothing** (all identifier
+  and managed-path checks happen before the first mkdir/write).
 - **Target wins on conflict.** A unit id that already exists in the
-  target with *different* content is kept as-is and recorded as a
-  conflict; identical content is skipped as already-present. Nothing
-  is silently overwritten.
+  target with *different* content is kept as-is — including locally
+  VALIDATED rows — and recorded as a conflict; identical content is
+  skipped as already-present. Nothing is silently overwritten, except
+  by a packaged revocation (next point).
 - **Revocation propagates and never resurrects.** Every id in
   `revocations.json` is forced to REVOKED in the target — an active
   unit imported from an older package is demoted with reason
-  "revocation propagated from package …", and a revoked row in
-  `knowledge.jsonl` is never re-activated.
-- **Evidence state is preserved — or honestly downgraded.** A full pack
-  keeps a VALIDATED unit VALIDATED only when its evidence is fully
-  carried: every `seed-…` id it names is in `seeds.json` and every
-  `practice:…` test it names is in `passed_tests.json` with a fingerprint
-  matching that unit's own stored bound tests. Otherwise — and for every
-  VALIDATED unit in a light pack — the unit is downgraded on import to
-  zone CANDIDATE, `validation_status` UNVERIFIED, `verification_kind`
-  UNKNOWN, with `zone_before_downgrade: "VALIDATED"`, a `downgrade_reason`
-  naming the missing evidence, and `downgraded_on_import` provenance.
-  Its `test_ids` are kept, so the receiving host's audit still shows the
-  gap instead of hiding it. CANDIDATE, QUARANTINED and REVOKED units are
-  never upgraded by an import. Export, import, and retest never promote
-  a unit and never certify expertise. Promotion is only via `promote`,
-  on passed test evidence.
-- **Imported evidence stays marked as imported.** Import installs the
-  portable seed records into the receiving host's `seeds/` (a real local
-  record is never overwritten — an identical `content_hash` counts as
-  already present, anything else keeps the local record and is reported
-  as a `seed_conflict`) and the attestations into the domain-scoped
-  `imported_passed_steps.json` (never into `runs/` — no fake run history
-  is ever created). The audit resolves test ids against those
-  attestations per carrier unit, and records the provenance as warnings,
-  not problems: a test resolved only via an imported attestation, and a
-  seed whose source is local-only on the exporting host (`recheckable:
-  false`). The audit summary reports `imported_passed_tests`,
-  `imported_seeds` and `imported_nonrecheckable_seeds`.
+  "revocation propagated from package …" — and a *tombstone*
+  revocation (an id absent from the target) is preserved as a minimal
+  REVOKED row so a later import or commit cannot re-animate it.
+  Packaged revocations are untrusted in the sense that they demote,
+  never promote: they can only move a unit toward REVOKED.
+- **Everything else lands unverified.** A non-REVOKED/non-QUARANTINED
+  unit is imported as zone CANDIDATE with `epistemic_status`
+  UNVERIFIED, `validation_status` NOT_TESTED, `verification_kind`
+  UNKNOWN; the packaged descriptors are copied into
+  `imported_original_status` (informational only). A packaged
+  VALIDATED means "the source host claims it passed tests" — the
+  receiving host treats that as hearsay and re-validates locally.
+- **Evidence stays domain-scoped.** Portable seed records and
+  passed-test attestations are archived in
+  `domains/<target>/imported_pack_evidence.json` marked
+  `imported_from_package` — nothing enters `seeds/` or `runs/`, no fake
+  run history is created, and the archived records are diagnostics,
+  not evidence.
+- **Import is not promotion.** `promote` refuses any unit carrying
+  `imported_from` (exit 2, directing the operator to fresh local
+  practice); export, import and retest never certify expertise.
 - **Revision bumps by CAS.** The target manifest revision increments
   by 1 on import; the source revision is recorded on each imported
-  unit (`imported_from`, `imported_at`).
-- **Adapter hint.** Import records `adapter_from_domain` on the target
-  manifest so the ported domain can be audited / regressed / promoted
-  with the source domain's adapter when the target has no adapter of
-  its own. A domain's own adapter module always wins over the hint.
+  unit (`imported_from`, `imported_at`). `--expected-revision` is
+  checked before any directory is created.
+- **Adapter hint.** Import records `adapter_from_domain` only when the
+  package's source domain names a stock adapter
+  (`core.domain.STOCK_DOMAIN_ADAPTERS`); package metadata can never
+  steer adapter loading to arbitrary code. A domain's own adapter
+  module always wins over the hint.
+- **Not fully atomic.** Writes are ordered (paths validated, all
+  outgoing data serialized, then `knowledge.jsonl` /
+  `imported_pack_evidence.json` / `manifest.json` written atomically
+  one file at a time), but a crash mid-import or a concurrent writer
+  can leave a partial state; the single-writer domain lock mitigates,
+  it does not transact.
 
-## Retest semantics (two measurements, kept separate)
+## Retest semantics (measurement kept separate from the package)
 
-`retest-pack` imports the pack and reports:
+`retest-pack` consumes the import report (it never re-opens or re-verifies
+the pack) and reports:
 
-- **(A) package_integrity** — did the package survive the move,
-  measured deterministically from the stored package (tag
-  re-measurement, not fresh answers):
+- **(A) package_integrity** — deterministic, from the import report:
   1. blind-bank sanity: `grade_blind.py` on the perfect answers
-     (expect 100.0) and the wrong answers (expect 0.0);
-  2. unit preservation: target unit + VALIDATED counts equal the
-     package's counts;
-  3. test re-derivation: every VALIDATED unit's bound tests are
-     re-derived with the **source** domain's adapter tables.
-  A 0.0 delta here is a measured result: the package's stored
-  capability is unchanged by the move — the package stores verified
-  facts, not model weights.
+     (expect 100.0) and the wrong answers (expect 0.0) — strictly a
+     public grader smoke test, not a capability claim;
+  2. coverage: the imported unit ids are compared against the report's
+     imported/skipped/conflict lists;
+  3. `test_rederivation: {"status": "skipped_untrusted_package_tests",
+     "validated_checked": 0, "rederived_ok": 0, "failed": []}` — no
+     verifier is ever run on untrusted imported test inputs;
+  `score_delta_model_change` is `null` (no deterministic capability
+  number is available; it is never claimed 0.0).
 - **(B) fresh_model_capability** — did the NEW model answer the bank
   well, measured **only** from fresh answers the new model actually
   produced (`--fresh-answers <grade-live answers file>` for `--set-id`;
@@ -172,6 +202,15 @@ python3 bin/autolearn.py retest-pack --pack <pack.zip> --domain <target-domain>
   non-portable, never as a path.
 
 ## Example packs shipped in `packages/`
+
+These fixture ZIPs are FROZEN historical artifacts (their recorded
+hashes remain the baseline, not a new snapshot). They are valid input
+for exercising the strict verifier — and must NOT be read as "these
+units are verified": the verification measured below predates the RC1
+hardening, so an import today lands every non-REVOKED unit as
+CANDIDATE/UNVERIFIED, archives evidence domain-scoped, and the retest
+reports `skipped_untrusted_package_tests` rather than the quoted
+re-derivation numbers.
 
 ### 1. `minimal-demo-1.1.0-r10.kpack.zip` — the minimal example
 

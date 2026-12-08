@@ -40,11 +40,21 @@ from pathlib import Path
 
 # R8-A: same configurable workspace as core.ioutil (env AUTOLEARN_BASE);
 # default is the historical ~/workspace/autolearn, unchanged.
-from core.ioutil import resolve_base as _resolve_base
+from core.ioutil import (resolve_base as _resolve_base,
+                         WorkspacePathError, identifier, workspace_path)
 
 BASE = _resolve_base()
 DOMAINS_DIR = BASE / "domains"
 SEEDS_DIR = BASE / "seeds"
+
+
+def _safe_leaf(root, name, leaf):
+    """Managed-path-checked <root>/<name>/<leaf> or None: a symlinked
+    component or an unsafe id is skipped, never read through."""
+    try:
+        return workspace_path(root, identifier(name, "entry id"), leaf)
+    except WorkspacePathError:
+        return None
 
 # ---------------------------------------------------------------- anchors
 # Curated vocabulary per known domain. An anchor is a word/phrase that
@@ -166,7 +176,9 @@ def _seed_index() -> dict:
     idx = {}
     if SEEDS_DIR.exists():
         for sdir in sorted(SEEDS_DIR.iterdir()):
-            rec = sdir / "seed.json"
+            rec = _safe_leaf(SEEDS_DIR, sdir.name, "seed.json")
+            if rec is None:
+                continue
             if rec.exists():
                 try:
                     idx[sdir.name] = json.loads(rec.read_text(encoding="utf-8"))
@@ -203,8 +215,8 @@ def _seed_signal_text(seed_id: str, rec: dict) -> str:
     for claims in (rec.get("claims_authored"), rec.get("extracted_claims")):
         if isinstance(claims, list):
             parts.extend(str(c) for c in claims[:4])
-    ext = SEEDS_DIR / seed_id / "extracted.txt"
-    if ext.exists():
+    ext = _safe_leaf(SEEDS_DIR, seed_id, "extracted.txt")
+    if ext is not None and ext.exists():
         try:
             parts.append(ext.read_text(encoding="utf-8", errors="replace")[:2000])
         except OSError:

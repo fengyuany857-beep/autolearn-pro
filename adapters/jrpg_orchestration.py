@@ -118,8 +118,9 @@ def chord_pcs(root, quality):
     return sorted({(r + i) % 12 for i in formulas[quality]})
 
 def _package_units(domain_id, zone="VALIDATED"):
-    from core.ioutil import BASE as _BASE
-    p = _BASE / "domains" / domain_id / "knowledge.jsonl"
+    from core.ioutil import DOMAINS, identifier, workspace_path
+    p = workspace_path(DOMAINS, identifier(domain_id, "domain id"),
+                       "knowledge.jsonl")
     units = []
     if p.exists():
         for ln in p.read_text(encoding="utf-8").splitlines():
@@ -353,7 +354,8 @@ def run_step(item, contract, run_dir):
         from core.research_tools import (web_search as _ws, fetch_url_text as _fu,
                                          domain_ok as _domain_ok,
                                          extract_claim_sentences as _extract_claim_sentences)
-        from core.ioutil import sha256_text, atomic_write, SEEDS
+        from core.ioutil import (sha256_text, atomic_write, SEEDS,
+                                 WorkspacePathError, workspace_path)
         query = item["query"]
         try:
             results = _ws(query, n=5)
@@ -370,7 +372,14 @@ def run_step(item, contract, run_dir):
                 text = _fu(r["url"])
             except Exception as e:
                 continue
-            out_dir = SEEDS / sid
+            try:
+                out_dir = workspace_path(SEEDS, sid)
+                # Preflight every fixed leaf before the first write.
+                workspace_path(out_dir, "extracted.txt")
+                workspace_path(out_dir, "seed.json")
+            except WorkspacePathError:
+                return {"outcome": "FAIL",
+                        "summary": "derived seed path refused (managed-path check)"}
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "extracted.txt").write_text(text, encoding="utf-8")
             rec = {"seed_id": sid, "kind": "web", "source": r["url"], "title": r["title"],
@@ -399,8 +408,14 @@ def run_step(item, contract, run_dir):
         # Read a named local seed and extract passages matching the topic.
         # No web search inside the executor; the driver supplies seed_id.
         seed_id = item.get("seed_id", "")
-        from core.ioutil import BASE as _BASE
-        txt_path = _BASE / "seeds" / seed_id / "extracted.txt"
+        from core.ioutil import (SEEDS as _SEEDS, WorkspacePathError,
+                                 identifier, workspace_path)
+        try:
+            txt_path = workspace_path(_SEEDS, identifier(seed_id, "seed id"),
+                                      "extracted.txt")
+        except WorkspacePathError:
+            return {"outcome": "FAIL",
+                    "summary": "local seed reference refused"}
         if not txt_path.exists():
             return {"outcome": "RECORDED",
                     "summary": f"research: seed {seed_id} has no extracted text; gap stays open"}

@@ -64,16 +64,35 @@ revision must match, else the import is refused).
 This module is pure filesystem + zip: it never imports the executor or
 any adapter, so a package can be verified on any host with this file.
 """
+import hashlib
 import json
+import os
+import stat as _stat
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.ioutil import DOMAINS, RUNS, SEEDS, atomic_write, load_json, sha256_text
+from core.ioutil import (DOMAINS, RUNS, SEEDS, WorkspacePathError,
+                         atomic_write, atomic_write_text, identifier,
+                         load_json, sha256_text, workspace_path)
 
 FORMAT = "autolearn-kpack"
 FORMAT_VERSION = 1
 SUPPORTED_VERSIONS = (1,)
+
+# Resource caps for untrusted package input (RC1 hardening). A package
+# is never trusted: it is parsed under strict structural and size limits
+# before any byte of it is interpreted.
+MAX_PACK_BYTES = 16 * 1024 * 1024      # whole compressed file
+MAX_MEMBER_BYTES = 8 * 1024 * 1024     # one decompressed member
+MAX_TOTAL_BYTES = 16 * 1024 * 1024     # sum of declared member sizes
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+MAX_RECORDS = 10000                    # entries per parsed records list
+MAX_MEMBERS = 5
+_BASE_NAMES = {"manifest.json", "knowledge.jsonl", "revocations.json"}
+_FULL_NAMES = _BASE_NAMES | {"seeds.json", "passed_tests.json"}
+_ZONES = {"CANDIDATE", "VALIDATED", "QUARANTINED", "REVOKED"}
 
 UTC = timezone.utc
 
@@ -408,7 +427,8 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
                                       "not portable"})
     else:
         for sid in sorted(_referenced_seeds(units)):
-            rec_path = SEEDS / sid / "seed.json"
+            rec_path = workspace_path(SEEDS, identifier(sid, "seed id"),
+                                      "seed.json")
             if not rec_path.exists():
                 evidence_gaps.append({"kind": "seed_missing_on_source",
                                       "seed_id": sid})
@@ -488,145 +508,471 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
             "exported_at": manifest["exported_at"]}
 
 
-def verify_pack(path):
-    """Verify a package WITHOUT importing it. Returns a report dict with
-    ok True/False and a checks list; on failure `error` names the reason
-    (version or hash mismatch) and no import happens. A full package must
-    also contain seeds.json and passed_tests.json, listed in the manifest
-    files map with matching hashes and parseable as JSON lists; a light
-    package (or an old v1 pack with no package_kind) needs only the three
-    base files."""
-    path = Path(path)
-    checks = []
+# ---------------------------------------------------------------- strict parse
+def _unique_object(pairs):
+    """object_pairs_hook rejecting duplicate keys (strict JSON)."""
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise PackError(f"duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(x):
+    raise PackError(f"non-finite JSON literal {x!r}")
+
+
+def _strict_json(text, what):
     try:
-        with zipfile.ZipFile(path) as z:
-            names = set(z.namelist())
-            for needed in ("manifest.json", "knowledge.jsonl", "revocations.json"):
-                checks.append({"check": f"has {needed}", "pass": needed in names})
-            if "manifest.json" not in names:
-                return {"ok": False, "package": str(path),
-                        "error": "missing manifest.json", "checks": checks}
-            manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+        return json.loads(text, object_pairs_hook=_unique_object,
+                          parse_constant=_reject_constant)
+    except PackError:
+        raise
+    except (ValueError, RecursionError) as e:
+        raise PackError(f"{what}: invalid JSON ({str(e)[:160]})")
+
+
+def _strict_json_bytes(raw, what):
+    """Strict-UTF8 -> strict-JSON -> re-serializable. The dumps round
+    catches escaped surrogates and overflow floats that parsed."""
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as e:
+        raise PackError(f"{what}: not strict UTF-8 ({e})")
+    obj = _strict_json(text, what)
+    try:
+        json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, UnicodeEncodeError) as e:
+        raise PackError(f"{what}: not re-serializable ({str(e)[:160]})")
+    return obj
+
+
+def _read_member(z, info, limit, what):
+    """Read one member from its zip stream under a byte cap; the
+    decompressed length must equal the declared size exactly."""
+    declared = info.file_size
+    if declared > limit:
+        raise PackError(f"{what}: declared size {declared} exceeds the "
+                        f"{limit}-byte member cap; refusing import")
+    with z.open(info) as f:
+        raw = f.read(declared + 1)
+    if len(raw) != declared:
+        raise PackError(f"{what}: decompressed size {len(raw)} does not "
+                        f"match the declared {declared}; refusing import")
+    return raw
+
+
+def _check_ref(value, label):
+    """A nested path-relevant reference inside package data must be a
+    valid identifier — it names managed-namespace dirs/files downstream."""
+    identifier(value, label)
+    return value
+
+
+def _read_pack(path, checks):
+    """Open, verify and parse a kpack in ONE pass on ONE open regular
+    file descriptor. Returns (manifest, units, revocations, seeds,
+    passed_tests). Read-only: nothing is written, nothing is trusted —
+    the pack is a user-selected input file (it may live outside the
+    workspace) and every structural rule below must hold or PackError
+    is raised.
+
+    Structural rules: regular file, no final symlink, <=16 MiB
+    compressed BEFORE the central directory is read; <=5 members; exact
+    member-name set for the package kind (no directories, no extras, no
+    repeat names incl. orig_filename); no encrypted, symlink or
+    special-mode members; ZIP_STORED or ZIP_DEFLATED only; manifest
+    files{} keys exactly match the non-manifest members; every member's
+    sha256 matches BEFORE its content is interpreted; per-member and
+    total decompressed caps; strict JSON (no duplicate keys, no
+    non-finite literals, strict UTF-8, re-serializable); semantic checks
+    (version, unit_count, unique ids, zones, revocation consistency,
+    identifier-shaped path references, evidence counts)."""
+    fd = os.open(str(path),
+                 os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not _stat.S_ISREG(st.st_mode):
+            raise PackError("package is not a regular file; refusing import")
+        checks.append({"check": "regular file <=16MiB", "pass": st.st_size <= MAX_PACK_BYTES,
+                       "detail": f"{st.st_size} bytes"})
+        if st.st_size > MAX_PACK_BYTES:
+            raise PackError(f"package exceeds the {MAX_PACK_BYTES}-byte "
+                            "compressed cap; refusing import")
+        with zipfile.ZipFile(fh) as z:
+            infos = z.infolist()
+            checks.append({"check": "member count <=5",
+                           "pass": len(infos) <= MAX_MEMBERS,
+                           "detail": f"{len(infos)} members"})
+            if len(infos) > MAX_MEMBERS:
+                raise PackError(f"package has {len(infos)} members (cap {MAX_MEMBERS}); refusing import")
+            names = [i.filename for i in infos]
+            if len(set(names)) != len(names):
+                raise PackError("duplicate member names; refusing import")
+            total_declared = 0
+            for i in infos:
+                if i.orig_filename != i.filename:
+                    raise PackError(f"member {i.filename!r}: orig_filename "
+                                    "differs from filename; refusing import")
+                if i.is_dir() or i.filename.endswith("/"):
+                    raise PackError(f"member {i.filename!r} is a directory; refusing import")
+                if i.flag_bits & 0x1:
+                    raise PackError(f"member {i.filename!r} is encrypted; refusing import")
+                if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise PackError(f"member {i.filename!r}: unsupported "
+                                    f"compression {i.compress_type}; refusing import")
+                mode = (i.external_attr >> 16) & 0xFFFF
+                # A mode with a file-type field must be a regular file —
+                # symlink/special members are refused. A bare permission
+                # mask (type bits zero, e.g. 0o600 from zipfile.writestr)
+                # carries no type claim and is fine.
+                if _stat.S_IFMT(mode) and not _stat.S_ISREG(mode):
+                    raise PackError(f"member {i.filename!r}: non-regular unix "
+                                    "mode (symlink/special); refusing import")
+                total_declared += i.file_size
+            checks.append({"check": "members regular/unencrypted/zip",
+                           "pass": True})
+            if total_declared > MAX_TOTAL_BYTES:
+                raise PackError(f"declared member sizes total {total_declared} "
+                                f"bytes (cap {MAX_TOTAL_BYTES}); refusing import")
+            by_name = {i.filename: i for i in infos}
+            if "manifest.json" not in by_name:
+                raise PackError("missing manifest.json")
+            manifest_raw = _read_member(z, by_name["manifest.json"],
+                                        MAX_MANIFEST_BYTES, "manifest.json")
+            manifest = _strict_json_bytes(manifest_raw, "manifest.json")
+            if not isinstance(manifest, dict):
+                raise PackError("manifest.json is not a JSON object")
             checks.append({"check": "format is autolearn-kpack",
                            "pass": manifest.get("format") == FORMAT,
                            "detail": str(manifest.get("format"))})
+            if manifest.get("format") != FORMAT:
+                raise PackError(f"not an autolearn-kpack package (format "
+                                f"{manifest.get('format')!r}); refusing import")
             ver = manifest.get("format_version")
-            if ver in SUPPORTED_VERSIONS:
-                checks.append({"check": "format_version supported", "pass": True,
-                               "detail": f"v{ver}"})
-            elif isinstance(ver, int) and ver < FORMAT_VERSION:
-                return {"ok": False, "package": str(path),
-                        "error": f"unsupported old format version v{ver} (this executor supports v{FORMAT_VERSION}); refusing import",
-                        "checks": checks + [{"check": "format_version supported",
-                                             "pass": False, "detail": f"v{ver} is older than supported v{FORMAT_VERSION}"}]}
-            else:
-                return {"ok": False, "package": str(path),
-                        "error": f"format version v{ver} is newer than this executor supports (v{FORMAT_VERSION}); refusing import",
-                        "checks": checks + [{"check": "format_version supported",
-                                             "pass": False, "detail": f"v{ver}"}]}
+            if type(ver) is not int or ver not in SUPPORTED_VERSIONS:
+                checks.append({"check": "format_version supported", "pass": False,
+                               "detail": f"v{ver!r}"})
+                if isinstance(ver, int) and ver < FORMAT_VERSION:
+                    raise PackError(f"unsupported old format version v{ver} "
+                                    f"(this executor supports v{FORMAT_VERSION}); "
+                                    "refusing import")
+                raise PackError(f"format version {ver!r} is newer than this "
+                                f"executor supports (v{FORMAT_VERSION}); refusing import")
+            checks.append({"check": "format_version supported", "pass": True,
+                           "detail": f"v{ver}"})
             kind = manifest.get("package_kind", "light")
-            checks.append({"check": "package_kind known", "pass": kind in ("light", "full"),
-                           "detail": str(kind)})
             if kind not in ("light", "full"):
-                return {"ok": False, "package": str(path),
-                        "error": f"unknown package_kind {kind!r}; refusing import",
-                        "checks": checks}
-            if kind == "full":
-                for needed in ("seeds.json", "passed_tests.json"):
-                    present = needed in names
-                    listed = needed in (manifest.get("files") or {})
-                    checks.append({"check": f"has {needed} (full package)",
-                                   "pass": present and listed,
-                                   "detail": f"in zip: {present}, in manifest files: {listed}"})
-                    if not (present and listed):
-                        return {"ok": False, "package": str(path),
-                                "error": f"full package missing {needed} (listed in manifest files and present in zip required); refusing import",
-                                "checks": checks}
-            for fname, want in (manifest.get("files") or {}).items():
-                got = sha256_text(z.read(fname).decode("utf-8"))
+                checks.append({"check": "package_kind known", "pass": False,
+                               "detail": str(kind)})
+                raise PackError(f"unknown package_kind {kind!r}; refusing import")
+            checks.append({"check": "package_kind known", "pass": True,
+                           "detail": str(kind)})
+            expected = _FULL_NAMES if kind == "full" else _BASE_NAMES
+            if set(names) != expected:
+                raise PackError(f"member set {sorted(names)} is not exactly "
+                                f"{sorted(expected)} for a {kind} package; "
+                                "refusing import")
+            files = manifest.get("files")
+            if not isinstance(files, dict) or set(files) != expected - {"manifest.json"}:
+                raise PackError("manifest files{} must list exactly the "
+                                "non-manifest members; refusing import")
+            raws = {}
+            for fname in sorted(files):
+                raw = _read_member(z, by_name[fname], MAX_MEMBER_BYTES, fname)
+                got = hashlib.sha256(raw).hexdigest()
+                want = files[fname]
                 checks.append({"check": f"sha256 {fname}", "pass": got == want,
                                "detail": f"manifest {str(want)[:12]}.. computed {got[:12]}.."})
                 if got != want:
-                    return {"ok": False, "package": str(path),
-                            "error": f"integrity failure: {fname} hash mismatch (package tampered or corrupted); refusing import",
-                            "checks": checks}
-            if kind == "full":
+                    raise PackError(f"integrity failure: {fname} hash mismatch "
+                                    "(package tampered or corrupted); refusing import")
+                raws[fname] = raw
+            # Parse with the verified raw bytes.
+            revocations = _strict_json_bytes(raws["revocations.json"], "revocations.json")
+            if not isinstance(revocations, list) or len(revocations) > MAX_RECORDS:
+                raise PackError("revocations.json is not a bounded JSON list; refusing import")
+            try:
+                knowledge_text = raws["knowledge.jsonl"].decode("utf-8", errors="strict")
+            except UnicodeDecodeError as e:
+                raise PackError(f"knowledge.jsonl: not strict UTF-8 ({e})")
+            units = []
+            for ln in knowledge_text.splitlines():
+                if not ln.strip():
+                    continue
+                u = _strict_json(ln, "knowledge.jsonl")
+                if not isinstance(u, dict):
+                    raise PackError("knowledge.jsonl: a row is not a JSON object")
                 try:
-                    seeds = json.loads(z.read("seeds.json").decode("utf-8"))
-                    passed_tests = json.loads(z.read("passed_tests.json").decode("utf-8"))
-                except Exception as e:
-                    return {"ok": False, "package": str(path),
-                            "error": f"full package evidence files unreadable: {e}"[:200],
-                            "checks": checks}
-                checks.append({"check": "seeds.json is a list",
-                               "pass": isinstance(seeds, list),
-                               "detail": f"{len(seeds) if isinstance(seeds, list) else '?'} seed records"})
-                checks.append({"check": "passed_tests.json is a list",
-                               "pass": isinstance(passed_tests, list),
-                               "detail": f"{len(passed_tests) if isinstance(passed_tests, list) else '?'} attestations"})
-                if not isinstance(seeds, list) or not isinstance(passed_tests, list):
-                    return {"ok": False, "package": str(path),
-                            "error": "full package evidence files malformed (expected JSON lists); refusing import",
-                            "checks": checks}
-            units = [json.loads(ln) for ln in
-                     z.read("knowledge.jsonl").decode("utf-8").splitlines() if ln.strip()]
+                    json.dumps(u, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                except (ValueError, UnicodeEncodeError) as e:
+                    raise PackError(f"knowledge.jsonl: row not re-serializable ({str(e)[:160]})")
+                units.append(u)
+            if len(units) > MAX_RECORDS:
+                raise PackError("knowledge.jsonl exceeds the records cap; refusing import")
+            seeds, passed_tests = [], []
+            if kind == "full":
+                seeds = _strict_json_bytes(raws["seeds.json"], "seeds.json")
+                passed_tests = _strict_json_bytes(raws["passed_tests.json"], "passed_tests.json")
+                if not isinstance(seeds, list) or not isinstance(passed_tests, list) \
+                        or len(seeds) > MAX_RECORDS or len(passed_tests) > MAX_RECORDS:
+                    raise PackError("full-package evidence files are not bounded "
+                                    "JSON lists; refusing import")
+            # ---- semantic validation --------------------------------
+            if not isinstance(manifest.get("domain_id"), str) or not manifest["domain_id"]:
+                raise PackError("manifest domain_id missing")
+            try:
+                identifier(manifest["domain_id"], "source domain id")
+            except WorkspacePathError:
+                raise PackError("manifest domain_id is not a safe identifier; refusing import")
+            sr = manifest.get("source_revision")
+            if sr is not None and (type(sr) is not int or sr < 0):
+                raise PackError("manifest source_revision is not a nonnegative int")
+            uc = manifest.get("unit_count")
             checks.append({"check": "unit_count matches manifest",
-                           "pass": len(units) == manifest.get("unit_count"),
-                           "detail": f"{len(units)} units"})
-            return {"ok": True, "package": str(path), "manifest": manifest,
-                    "checks": checks}
-    except zipfile.BadZipFile:
-        return {"ok": False, "package": str(path),
-                "error": "not a valid zip package", "checks": checks}
+                           "pass": uc == len(units), "detail": f"{len(units)} units"})
+            if type(uc) is not int or uc != len(units):
+                raise PackError(f"unit_count {uc!r} != {len(units)} parsed units; refusing import")
+            ev = manifest.get("evidence")
+            if ev is not None:
+                if not isinstance(ev, dict):
+                    raise PackError("manifest evidence is not an object; refusing import")
+                for key, actual in (("seeds_carried", len(seeds)),
+                                    ("passed_tests_carried", len(passed_tests))):
+                    if key in ev:
+                        if type(ev[key]) is not int or ev[key] != actual:
+                            raise PackError(f"manifest evidence.{key}={ev[key]!r} "
+                                            f"!= {actual} parsed records; refusing import")
+            kids = []
+            for u in units:
+                kid = u.get("knowledge_id")
+                try:
+                    identifier(kid, "knowledge_id", namespaced=True)
+                except WorkspacePathError:
+                    raise PackError(f"knowledge_id {kid!r} is not a safe identifier; refusing import")
+                kids.append(kid)
+                # A packaged domain_id is a diagnostic claim only — it is
+                # never trusted (import rewrites it to the target) — but it
+                # must still be identifier-shaped when present.
+                if "domain_id" in u:
+                    try:
+                        identifier(u["domain_id"], "unit domain_id")
+                    except WorkspacePathError:
+                        raise PackError(f"unit {kid}: unsafe unit domain_id "
+                                        f"{u.get('domain_id')!r}")
+                zone = u.get("zone", "CANDIDATE")
+                if zone not in _ZONES:
+                    raise PackError(f"unit {kid}: unknown zone {zone!r}; refusing import")
+                u["zone"] = zone
+                # Field shapes used downstream must be validated BEFORE
+                # their contents are interpreted: each id list is a list
+                # of str when present (None tolerated where shipped packs
+                # carry null), tests is a list of objects.
+                for fname in ("evidence_ids", "test_ids", "source_lineage"):
+                    v = u.get(fname)
+                    if v is not None and (not isinstance(v, list)
+                                          or not all(isinstance(x, str) for x in v)):
+                        raise PackError(f"unit {kid}: {fname} is not a list of "
+                                        "strings; refusing import")
+                tests_f = u.get("tests")
+                if tests_f is not None and (not isinstance(tests_f, list)
+                                            or not all(isinstance(t, dict) for t in tests_f)):
+                    raise PackError(f"unit {kid}: tests is not a list of objects; "
+                                    "refusing import")
+                # Path-relevant references nested in unit data must be
+                # identifiers — they name seed dirs / test ids downstream.
+                for ref in list(u.get("evidence_ids") or []) + list(u.get("source_lineage") or []):
+                    if isinstance(ref, str) and ref.startswith("seed-"):
+                        try:
+                            _check_ref(ref, "seed reference")
+                        except WorkspacePathError:
+                            raise PackError(f"unit {kid}: unsafe seed reference {ref!r}")
+                for tid in list(u.get("test_ids") or []) + list(u.get("evidence_ids") or []):
+                    if isinstance(tid, str) and tid.startswith("practice:"):
+                        try:
+                            identifier(tid.split(":", 1)[1], "practice id", namespaced=True)
+                        except WorkspacePathError:
+                            raise PackError(f"unit {kid}: unsafe practice id {tid!r}")
+            if len(set(kids)) != len(kids):
+                raise PackError("duplicate knowledge_id in package; refusing import")
+            rev_kids = []
+            for r in revocations:
+                if not isinstance(r, dict):
+                    raise PackError("revocations.json: a record is not an object")
+                rk = r.get("knowledge_id")
+                try:
+                    identifier(rk, "revocation knowledge_id", namespaced=True)
+                except WorkspacePathError:
+                    raise PackError(f"revocation id {rk!r} is not a safe identifier; refusing import")
+                for opt in ("reason", "revoked_at"):
+                    if r.get(opt) is not None and not isinstance(r[opt], str):
+                        raise PackError(f"revocation {rk}: {opt} is not a "
+                                        "string; refusing import")
+                rev_kids.append(rk)
+            if len(set(rev_kids)) != len(rev_kids):
+                raise PackError("duplicate revocation id; refusing import")
+            revoked_ids = manifest.get("revoked_ids")
+            if revoked_ids is not None:
+                if not isinstance(revoked_ids, list):
+                    raise PackError("manifest revoked_ids is not a list; refusing import")
+                for rid in revoked_ids:
+                    try:
+                        identifier(rid, "revoked_ids entry", namespaced=True)
+                    except WorkspacePathError:
+                        raise PackError(f"revoked_ids entry {rid!r} is not a "
+                                        "safe identifier; refusing import")
+                if len(set(revoked_ids)) != len(revoked_ids):
+                    raise PackError("duplicate revoked_ids entries; refusing import")
+                if set(revoked_ids) != set(rev_kids):
+                    raise PackError("manifest revoked_ids does not equal the "
+                                    "revocations.json set; refusing import")
+            rev_set = set(rev_kids)
+            for u in units:
+                if u.get("zone") == "REVOKED" and u.get("knowledge_id") not in rev_set:
+                    raise PackError(f"unit {u.get('knowledge_id')} is REVOKED but "
+                                    "has no revocations.json entry; refusing import")
+            for s in seeds:
+                if not isinstance(s, dict):
+                    raise PackError("seeds.json: a record is not an object")
+                try:
+                    identifier(s.get("seed_id"), "seed_id")
+                except WorkspacePathError:
+                    raise PackError(f"seed_id {s.get('seed_id')!r} is not a safe "
+                                    "identifier; refusing import")
+            if len({s["seed_id"] for s in seeds}) != len(seeds):
+                raise PackError("duplicate seed_id in seeds.json; refusing import")
+            kid_set = set(kids)
+            seen_tids = set()
+            for p in passed_tests:
+                if not isinstance(p, dict):
+                    raise PackError("passed_tests.json: a record is not an object")
+                tid = p.get("test_id")
+                if not isinstance(tid, str) or not tid:
+                    raise PackError("passed_tests.json: a record has no test_id")
+                # An attestation id is exactly 'practice:' + a namespaced
+                # knowledge id carried in this package.
+                if not tid.startswith("practice:"):
+                    raise PackError(f"passed test id {tid!r} is not a "
+                                    "'practice:' attestation id; refusing import")
+                try:
+                    attested = identifier(tid.split(":", 1)[1],
+                                          "attested knowledge_id",
+                                          namespaced=True)
+                except WorkspacePathError:
+                    raise PackError(f"passed test id {tid!r} names an unsafe "
+                                    "knowledge id; refusing import")
+                if attested not in kid_set:
+                    raise PackError(f"passed test {tid!r} attests a knowledge_id "
+                                    "not in this package; refusing import")
+                if tid in seen_tids:
+                    raise PackError(f"duplicate test_id {tid!r}; refusing import")
+                seen_tids.add(tid)
+                run = p.get("run")
+                if run is not None:
+                    try:
+                        identifier(run, "run id")
+                    except WorkspacePathError:
+                        raise PackError(f"passed test {tid}: unsafe run id {run!r}")
+                fps = p.get("test_fingerprints")
+                if fps is not None:
+                    if not isinstance(fps, dict):
+                        raise PackError(f"passed test {tid}: test_fingerprints "
+                                        "is not an object; refusing import")
+                    for ck, cv in fps.items():
+                        try:
+                            identifier(ck, "test_fingerprints key",
+                                       namespaced=True)
+                        except WorkspacePathError:
+                            raise PackError(f"passed test {tid}: unsafe "
+                                            f"carrier id {ck!r}")
+                        if not (isinstance(cv, str) and len(cv) == 64
+                                and all(c in "0123456789abcdef" for c in cv)):
+                            raise PackError(f"passed test {tid}: fingerprint "
+                                            f"for {ck!r} is not a hex sha256; "
+                                            "refusing import")
+            return manifest, units, revocations, seeds, passed_tests
+
+
+def verify_pack(path):
+    """Verify a package WITHOUT importing it. Returns a report dict with
+    ok True/False and a checks list; on failure `error` names the reason
+    and the failed check is recorded too. Read-only: one open fd, no
+    writes, no trust. (See _read_pack for the rules.)"""
+    path = Path(path)
+    checks = []
+    try:
+        manifest, units, revocations, seeds, passed_tests = _read_pack(path, checks)
+        return {"ok": True, "package": str(path), "manifest": manifest,
+                "checks": checks}
     except PackError as e:
-        raise
-    except Exception as e:
+        checks.append({"check": "package refused", "pass": False,
+                       "detail": str(e)[:300]})
+        return {"ok": False, "package": str(path),
+                "error": str(e)[:500], "checks": checks}
+    except (OSError, zipfile.BadZipFile, ValueError, TypeError,
+            RuntimeError, NotImplementedError, RecursionError,
+            EOFError, zlib.error) as e:
+        # Fail closed: ANY parse/shape error is ok=False + a recorded
+        # check, never an uncaught exception, never a write.
+        checks.append({"check": "package refused", "pass": False,
+                       "detail": str(e)[:300]})
         return {"ok": False, "package": str(path),
                 "error": f"verify failed: {e}"[:300], "checks": checks}
 
 
 def import_pack(path, target_domain, expected_revision=None):
-    """Import a verified package into a target domain. Refuses (raising
-    PackError, importing nothing) on version or integrity failure, and on
-    a manifest-revision conflict. Returns an import report dict.
+    """Import a verified package into a target domain. The pack is parsed
+    ONCE by _read_pack (the same verified snapshot is consumed — the
+    path is never re-opened). Refuses (raising PackError, importing
+    nothing) on any structural, integrity, version or revision-conflict
+    failure.
 
-    Evidence handling (RC1-B):
-    - Full pack: portable seed records are installed into the host's
-      seeds/ (sanitized at export; a real local record is never
-      overwritten — a differing local record is kept and the clash is
-      reported), and passed-test attestations are installed as the
-      domain-scoped imported_passed_steps.json (never into runs/ — no
-      fake run history). A VALIDATED unit whose evidence is not fully
-      carried is downgraded to CANDIDATE / UNVERIFIED with a named
-      reason; its test_ids are kept, so the audit still shows the gap.
-    - Light pack: no evidence travels, so every imported VALIDATED unit
-      is downgraded the same way. CANDIDATE / QUARANTINED / REVOKED
-      units are never upgraded by an import."""
-    verdict = verify_pack(path)
-    if not verdict.get("ok"):
-        raise PackError(verdict.get("error", "package verification failed"))
-    manifest = verdict["manifest"]
+    Trust downgrade (RC1 hardening): a package is untrusted input.
+    - Every newly imported unit that is not REVOKED/QUARANTINED lands as
+      CANDIDATE with epistemic_status UNVERIFIED, validation_status
+      NOT_TESTED, verification_kind UNKNOWN; the original descriptors
+      are preserved under `imported_original_status`. A VALIDATED row in
+      a pack is a claim, never evidence — validation must be re-earned
+      locally. Package test assertions are never executed.
+    - Conflicts: an existing local row always wins (incl. local
+      VALIDATED rows), except that a packaged revocation still
+      propagates and demotes it.
+    - Revocations: every packaged revocation is forced REVOKED in the
+      target; a tombstone revocation (unit absent) is preserved as a
+      minimal REVOKED row so a later import/commit cannot re-animate it.
+    - Evidence travels DOMAIN-SCOPED only: seeds and passed-test
+      records are archived in imported_pack_evidence.json inside the
+      target domain — nothing is installed into the globally trusted
+      seeds/ or runs/ namespaces.
+    - The source-adapter hint is recorded only when the package's domain
+      is a stock adapter (core.domain.STOCK_DOMAIN_ADAPTERS); package
+      metadata can never steer loading to arbitrary code.
+
+    Write order: all identifiers and managed paths are validated and
+    every outgoing object is serialized BEFORE the first mkdir/write;
+    knowledge.jsonl and the evidence archive are replaced atomically. A
+    crash between the domain dir creation and the manifest bump can
+    leave a partial state visible — the cross-file transaction is NOT
+    atomic, and this function holds no lock and claims no containment
+    against a concurrent writer."""
+    checks = []
+    manifest, units, revocations, seeds, passed_tests = _read_pack(path, checks)
     kind = manifest.get("package_kind", "light")
-    with zipfile.ZipFile(path) as z:
-        units = [json.loads(ln) for ln in
-                 z.read("knowledge.jsonl").decode("utf-8").splitlines() if ln.strip()]
-        revocations = json.loads(z.read("revocations.json").decode("utf-8"))
-        carried_seeds = {}
-        carried_tests = {}
-        if kind == "full":
-            for s in json.loads(z.read("seeds.json").decode("utf-8")):
-                if isinstance(s, dict) and s.get("seed_id"):
-                    carried_seeds[s["seed_id"]] = s
-            for p in json.loads(z.read("passed_tests.json").decode("utf-8")):
-                if isinstance(p, dict) and p.get("test_id"):
-                    carried_tests[p["test_id"]] = p
-    d = DOMAINS / target_domain
-    d.mkdir(parents=True, exist_ok=True)
-    mpath = d / "manifest.json"
+    carried_seeds = {s["seed_id"]: s for s in seeds}
+    carried_tests = {p["test_id"]: p for p in passed_tests}
+    # Identifiers and managed paths BEFORE the first mkdir/write.
+    target_domain = identifier(target_domain, "domain id")
+    d = workspace_path(DOMAINS, target_domain)
+    mpath = workspace_path(d, "manifest.json")
+    kpath = workspace_path(d, "knowledge.jsonl")
+    workspace_path(d, ".lock")
+    evpath = workspace_path(d, "imported_pack_evidence.json")
+    # Revision conflict is checked before any directory is created.
     man = _read_manifest(target_domain)
     if expected_revision is not None and man.get("revision") != expected_revision:
         raise PackError(f"revision conflict: expected {expected_revision}, actual {man.get('revision')}")
-    kpath = d / "knowledge.jsonl"
     existing = {}
     if kpath.exists():
         for ln in kpath.read_text(encoding="utf-8").splitlines():
@@ -638,42 +984,47 @@ def import_pack(path, target_domain, expected_revision=None):
                   f"via {Path(path).name}")
     for u in units:
         kid = u.get("knowledge_id")
+        # Build the imported view of the packaged row first: identical
+        # resulting content is skipped (a re-import of the same pack is
+        # idempotent); differing existing content always wins.
+        nu = dict(u)
+        original = {k: nu.get(k) for k in
+                    ("zone", "epistemic_status", "validation_status",
+                     "verification_kind", "test_ids", "tests")}
+        nu["domain_id"] = target_domain
+        nu["imported_from"] = provenance
+        nu["imported_at"] = _now_iso()
+        nu["imported_original_status"] = original
+        if nu.get("zone") == "REVOKED":
+            pass  # stays revoked (a revocation entry is guaranteed by _read_pack)
+        elif nu.get("zone") == "QUARANTINED":
+            pass  # quarantine carries over; never upgraded by an import
+        else:
+            # Everything else — including a packaged VALIDATED — is an
+            # unverified CANDIDATE here. Archived assertions are
+            # informational, never evidence.
+            nu["zone"] = "CANDIDATE"
+            nu["epistemic_status"] = "UNVERIFIED"
+            nu["validation_status"] = "NOT_TESTED"
+            nu["verification_kind"] = "UNKNOWN"
         if kid in existing:
-            if existing[kid] == u:
+            # Ignore the volatile stamp when comparing content.
+            same = {k: v for k, v in existing[kid].items() if k != "imported_at"} \
+                   == {k: v for k, v in nu.items() if k != "imported_at"}
+            if same:
                 skipped.append(kid)
             else:
                 conflicts.append({"knowledge_id": kid,
                                   "reason": "target already has this id with different content; target kept, package row not imported"})
             continue
-        u = dict(u)
-        u["domain_id"] = target_domain
-        u["imported_from"] = provenance
-        u["imported_at"] = _now_iso()
-        if u.get("zone") == "VALIDATED":
-            missing = []
-            for eid in list(u.get("evidence_ids") or []) + list(u.get("source_lineage") or []):
-                if isinstance(eid, str) and eid.startswith("seed-") and eid not in carried_seeds:
-                    missing.append(f"seed {eid}")
-            for tid in list(u.get("test_ids") or []):
-                if isinstance(tid, str) and tid.startswith("practice:"):
-                    ok, reason = _test_supported(u, tid, carried_tests)
-                    if not ok:
-                        missing.append(reason)
-            if missing:
-                missing = list(dict.fromkeys(missing))
-                u["zone_before_downgrade"] = "VALIDATED"
-                u["zone"] = "CANDIDATE"
-                u["validation_status"] = "UNVERIFIED"
-                u["verification_kind"] = "UNKNOWN"
-                u["downgrade_reason"] = ("imported VALIDATED unit lacks portable "
-                                         "evidence: " + "; ".join(missing))
-                u["downgraded_on_import"] = provenance
-                downgraded.append({"knowledge_id": kid, "missing": missing})
-        existing[kid] = u
+        if nu["zone"] == "CANDIDATE" and u.get("zone") != "CANDIDATE":
+            downgraded.append(kid)
+        existing[kid] = nu
         imported.append(kid)
     # Revocation propagation: every revoked id in the package is forced
     # REVOKED in the target — an active unit from an older package is
-    # demoted, never resurrected.
+    # demoted, never resurrected; an absent unit leaves a tombstone so a
+    # later import/commit cannot re-animate it.
     for r in revocations:
         kid = r.get("knowledge_id")
         if kid in existing and existing[kid].get("zone") != "REVOKED":
@@ -684,93 +1035,86 @@ def import_pack(path, target_domain, expected_revision=None):
             revoked_applied.append(kid)
         elif kid in existing:
             revoked_applied.append(kid)  # already revoked; stays revoked
-    # Install portable seed records (host-global seeds/). A real local
-    # record is never overwritten: identical content_hash -> already
-    # present; anything else -> local kept, clash reported.
-    seeds_installed, seeds_present, seed_conflicts = [], [], []
-    for sid in sorted(carried_seeds):
-        entry = dict(carried_seeds[sid])
-        entry["imported_from_package"] = provenance
-        entry["imported_at"] = _now_iso()
-        target = SEEDS / sid / "seed.json"
-        if target.exists():
-            try:
-                local = load_json(target)
-            except Exception:
-                local = {}
-            lh, rh = local.get("content_hash"), entry.get("content_hash")
-            if (lh and rh and lh == rh) or (
-                    local.get("imported_from_package")
-                    and local.get("content_hash") == rh
-                    and local.get("seed_id") == sid):
-                seeds_present.append(sid)
-            else:
-                seed_conflicts.append({"seed_id": sid,
-                                       "reason": "a different local seed record already exists; local record kept, package record not installed"})
         else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(target, entry)
-            seeds_installed.append(sid)
-    # Install passed-test attestations (domain-scoped file, never runs/).
-    attest_installed = []
-    if carried_tests:
-        attest = []
-        for tid in sorted(carried_tests):
-            rec = dict(carried_tests[tid])
-            rec["imported_from_package"] = provenance
-            rec["imported_at"] = _now_iso()
-            attest.append(rec)
-        ipath = d / "imported_passed_steps.json"
-        merged = {}
-        if ipath.exists():
-            try:
-                for r in load_json(ipath):
-                    if isinstance(r, dict) and r.get("test_id"):
-                        merged[r["test_id"]] = r
-            except Exception:
-                pass
-        for r in attest:
-            merged[r["test_id"]] = r
-        atomic_write(ipath, [merged[k] for k in sorted(merged)])
-        attest_installed = sorted(carried_tests)
-    # Preserve original file order, append new rows last.
+            tombstone = {"knowledge_id": kid, "domain_id": target_domain,
+                         "claim": "", "zone": "REVOKED",
+                         "revoked_at": r.get("revoked_at") or _now_iso(),
+                         "revoke_reason": (f"revocation propagated from package "
+                                           f"{Path(path).name}: {r.get('reason') or 'revoked in source domain'}"),
+                         "evidence": [], "evidence_ids": [], "test_ids": [],
+                         "epistemic_status": "UNVERIFIED",
+                         "validation_status": "NOT_TESTED",
+                         "imported_from": provenance, "imported_at": _now_iso()}
+            existing[kid] = tombstone
+            revoked_applied.append(kid)
+    # Domain-scoped evidence archive: portable seed records + passed-test
+    # attestations are informational context for the local owner — they
+    # never enter the globally trusted seeds/ or runs/ namespaces.
+    evidence_archive = {
+        "archive": "imported_pack_evidence", "package": str(path),
+        "imported_from": provenance, "imported_at": _now_iso(),
+        "note": ("untrusted package records kept for diagnostics only; "
+                 "they are not evidence and no packaged test was executed"),
+        "seeds": [dict(s, imported_from_package=provenance)
+                  for s in (carried_seeds[k] for k in sorted(carried_seeds))],
+        "passed_tests": [dict(p, imported_from_package=provenance)
+                         for p in (carried_tests[t] for t in sorted(carried_tests))]}
+    # Serialize ALL outgoing data before the first write.
     if kpath.exists():
         old_order = [json.loads(ln).get("knowledge_id") for ln in
                      kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
     else:
         old_order = []
-    final = []
-    seen = set()
+    final, seen = [], set()
     for kid in old_order:
         if kid in existing:
             final.append(existing[kid]); seen.add(kid)
     for kid, u in existing.items():
         if kid not in seen:
             final.append(u)
-    kpath.write_text("".join(json.dumps(u, ensure_ascii=False, sort_keys=True) + "\n"
-                             for u in final), encoding="utf-8")
-    # Record the source adapter identity on the target manifest so the
-    # ported domain can be audited / regressed / promoted with the correct
-    # adapter in its new home (see core.domain.load_adapter). The hint is
-    # consulted only when the target has no adapter of its own; it never
-    # overrides one.
-    man.setdefault("adapter_from_domain", manifest.get("domain_id"))
+    try:
+        knowledge_text = "".join(json.dumps(u, ensure_ascii=False, sort_keys=True,
+                                            allow_nan=False) + "\n" for u in final)
+    except (ValueError, TypeError) as e:
+        raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
+    # Source-adapter hint: only ever a stock adapter name — a package
+    # cannot steer adapter loading to arbitrary code (see
+    # core.domain.load_adapter).
+    from core.domain import STOCK_DOMAIN_ADAPTERS
+    src_domain = manifest.get("domain_id")
+    if src_domain in STOCK_DOMAIN_ADAPTERS:
+        man.setdefault("adapter_from_domain", src_domain)
     man["revision"] = man.get("revision", 0) + 1
     man["version"] = man["revision"]
     man["updated_at"] = _now_iso()
-    atomic_write(mpath, man)
+    # Serialize ALL three outgoing documents before the first mkdir —
+    # a serialization failure must leave the workspace untouched.
+    try:
+        evidence_text = json.dumps(evidence_archive, ensure_ascii=False,
+                                   indent=2, sort_keys=True, allow_nan=False)
+        manifest_text = json.dumps(man, ensure_ascii=False,
+                                   indent=2, sort_keys=True, allow_nan=False)
+        for t in (knowledge_text, evidence_text, manifest_text):
+            t.encode("utf-8")
+    except (ValueError, UnicodeEncodeError) as e:
+        raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
+    d.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(kpath, knowledge_text)
+    atomic_write_text(evpath, evidence_text)
+    atomic_write_text(mpath, manifest_text)
     return {"ok": True, "package": str(path), "target_domain": target_domain,
-            "source_domain": manifest.get("domain_id"),
+            "source_domain": src_domain,
             "source_revision": manifest.get("source_revision"),
             "format_version": manifest.get("format_version"),
             "package_kind": kind,
+            "package_unit_count": len(units),
             "imported": imported, "skipped_already_present": skipped,
             "conflicts_target_kept": conflicts,
             "revocations_applied": revoked_applied,
             "downgraded": downgraded,
-            "seeds_installed": seeds_installed,
-            "seeds_already_present": seeds_present,
-            "seed_conflicts": seed_conflicts,
-            "passed_tests_installed": attest_installed,
+            "evidence_archive": str(evpath),
+            "note": ("imported units are informational CANDIDATEs; packaged "
+                     "tests/assertions were never executed and seeds/ and "
+                     "runs/ were not touched"),
             "target_revision": man["revision"],
             "target_unit_count": len(final)}

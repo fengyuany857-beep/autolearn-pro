@@ -2,42 +2,30 @@
 """AutoLearn Pro — Bootstrap: universal install + Doctor entry (RC1 group F).
 
 What it does, in order:
-  1. Loads the machine-readable dependency manifest (dependencies.json).
-     Manifest lookup: <workspace>/dependencies.json, then the directory
-     containing this script's parent (the release root), then
-     rc1-work/group-f/dependencies.json under the same root.
+  1. Loads the machine-readable dependency manifest (dependencies.json)
+     as descriptive metadata. Manifest lookup: <workspace>/dependencies.json,
+     then the directory containing this script's parent (the release root).
+     There is no development-tree fallback and no env-var override.
   2. Lays out a fresh workspace skeleton (bin/core/adapters/blind code
      copied from --source; runs/domains/contracts/seeds/holdout/logs dirs)
      WITHOUT touching any existing state (existing files are never
      overwritten; an existing workspace is reused as-is).
   3. Runs Doctor (bin/doctor.py, --no-live unless --live) and prints the
-     per-dependency plan: present / missing-installable / missing-manual /
-     degraded-by-design.
-  4. Installs NOTHING unless --allow-install is passed. With it, only
-     user-local installs happen:
-       - yt-dlp: a venv is created at $HOME/workspace/tools/yt-venv
-         (the exact path bin/autolearn.py ingest reads) and pip-installs
-         yt-dlp there. If venv creation fails, pip --user installs it and
-         a symlink is placed at the canonical venv path; the report says
-         which path was taken.
-       - requests / PyYAML / numpy: pip install --user (only the ones
-         Doctor found missing).
-     System packages (poppler-utils, ffmpeg) and any paid service are
-     NEVER installed automatically: Bootstrap prints the exact manual
-     command and marks the dependency missing-manual.
+     per-dependency plan: present / missing-manual / degraded-by-design.
+  4. Installs NOTHING — RC1 hardening removed every installer path.
+     --allow-install / --yes are still recognised for compatibility but
+     fail immediately directing the user at `--first-run`; all
+     dependencies are manual-only now.
   5. Runs Doctor again and reports the before/after delta.
 
-Hard boundaries (task req 10): no global config is modified (no apt, no
-/etc, no shell rc files, no system python); no private data is
-transmitted (the only network use is pip downloading public packages
-from PyPI, and Doctor's public probes); no paid service is installed or
-configured; no cron/scheduler is created. Installing requires the
---allow-install flag AND the plan printed first; --yes confirms the
-printed plan. Without --allow-install this is a dry run (plan only).
+Hard boundaries: no global config is modified (no apt, no /etc, no shell
+rc files, no system python); no private data is transmitted (the only
+network use is Doctor's public probes, with --live); no paid service is
+installed or configured; no cron/scheduler is created. Setup-only.
 
 Usage:
-  python3 bin/bootstrap.py --source SRC --workspace WS [--allow-install] [--yes] [--live]
-  python3 bin/bootstrap.py --source SRC --workspace WS --allow-install --yes
+  python3 bin/bootstrap.py --source SRC --workspace WS [--live]
+  python3 bin/bootstrap.py --source SRC --workspace WS --first-run [--reconfigure]
 Stdlib only. Exit 0 = bootstrap complete (all required Doctor probes pass
 afterwards); 2 = a required probe still fails (listed, not hidden).
 """
@@ -61,19 +49,17 @@ MANUAL_INSTALL_CMDS = {
     "ffmpeg-ffprobe": "sudo apt install -y ffmpeg   # or: brew install ffmpeg (macOS)",
     "curl": "sudo apt install -y curl",
 }
-PIP_INSTALLABLE = {"requests": "requests", "pyyaml": "PyYAML", "numpy": "numpy"}
-
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def find_manifest(source, workspace):
+    """The workspace copy, then the source/release copy, then the shipped
+    one — no development-tree fallback, no env-var override."""
     cands = [Path(workspace) / "dependencies.json",
              Path(source) / "dependencies.json",
-             Path(source) / "rc1-work/group-f/dependencies.json",
-             ROOT / "dependencies.json",
-             ROOT / "rc1-work/group-f/dependencies.json"]
+             ROOT / "dependencies.json"]
     for c in cands:
         if c.exists():
             return c
@@ -129,58 +115,17 @@ def run_doctor(workspace, live, live_video=False):
                 "stderr": r.stderr[-500:], "probes": []}, 2
 
 
-def install_yt_dlp(home):
-    """Create the canonical venv and pip-install yt-dlp there. Returns a
-    dict describing what actually happened (venv / user+symlink / failed)."""
-    venv = Path(home) / "workspace/tools/yt-venv"
-    exe = venv / "bin/yt-dlp"
-    if exe.exists():
-        return {"method": "already-present", "path": str(exe)}
-    venv.parent.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "venv", str(venv)],
-                       capture_output=True, text=True, timeout=300)
-    if r.returncode == 0 and (venv / "bin/pip").exists():
-        p = subprocess.run([str(venv / "bin/pip"), "install", "-q", "yt-dlp"],
-                           capture_output=True, text=True, timeout=600)
-        if p.returncode == 0 and exe.exists():
-            v = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=60)
-            return {"method": "venv", "path": str(exe),
-                    "version": (v.stdout or "").strip().splitlines()[0] if v.stdout.strip() else "?"}
-        return {"method": "venv-pip-failed", "path": str(exe),
-                "detail": (p.stderr or p.stdout)[-300:]}
-    # Fallback: pip --user, then symlink into the canonical path.
-    p = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--user", "yt-dlp"],
-                       capture_output=True, text=True, timeout=600)
-    user_bin = Path.home() / ".local/bin/yt-dlp"
-    if p.returncode == 0 and user_bin.exists():
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        if exe.exists() or exe.is_symlink():
-            exe.unlink()
-        exe.symlink_to(user_bin)
-        return {"method": "user+symlink", "path": str(exe), "target": str(user_bin)}
-    return {"method": "failed", "path": str(exe),
-            "detail": ((p.stderr or p.stdout) + (r.stderr or ""))[-300:]}
-
-
-def pip_user_install(packages):
-    """pip install --user for missing pure-Python packages. Returns per-package rc."""
-    out = {}
-    for pkg in packages:
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--user", pkg],
-                           capture_output=True, text=True, timeout=600)
-        out[pkg] = {"rc": r.returncode,
-                    "detail": "" if r.returncode == 0 else (r.stderr or r.stdout)[-300:]}
-    return out
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description="AutoLearn Pro Bootstrap — universal install + Doctor")
     ap.add_argument("--source", default=str(ROOT), help="release/source tree to copy code from")
     ap.add_argument("--workspace", default=None,
                     help="workspace root (default: $AUTOLEARN_BASE or ~/workspace/autolearn)")
     ap.add_argument("--allow-install", action="store_true",
-                    help="permit user-local installs (yt-dlp venv, pip --user). Nothing installs without this.")
-    ap.add_argument("--yes", action="store_true", help="confirm the printed install plan")
+                    help="REMOVED (RC1 hardening): recognised for compatibility but fails — use --first-run")
+    ap.add_argument("--yes", action="store_true",
+                    help="REMOVED (RC1 hardening): recognised for compatibility but fails — use --first-run")
+    ap.add_argument("--reconfigure", action="store_true",
+                    help="with --first-run: lock the current receipt and answer the prompt again")
     ap.add_argument("--live", action="store_true", help="run Doctor with live network probes")
     ap.add_argument("--live-video", action="store_true", help="also run the real yt-dlp subtitle probe")
     ap.add_argument("--first-run", action="store_true", help="RC1-GATE: run the mandatory first-run gate flow (core/firstrun.py, shared with autolearn first-run) after laying out the workspace, then exit with its code")
@@ -188,12 +133,26 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
+    # RC1 hardening: bootstrap never installs. The legacy flags stay
+    # argparse-recognised but fail EARLY — before any workspace layout —
+    # directing the user at the first-run gate. Setup-only mode
+    # (no flags) remains non-installing.
+    if args.allow_install or args.yes:
+        print(json.dumps({"ok": False,
+                          "error": "bootstrap no longer installs anything: "
+                                   "--allow-install/--yes were removed (RC1 hardening). "
+                                   "Run `python3 bin/bootstrap.py --first-run` (or "
+                                   "`python3 bin/autolearn.py first-run`) and answer the "
+                                   "prompt; dependencies are manual-only now."},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
+
     home = Path.home()
     ws = Path(args.workspace).expanduser().resolve() if args.workspace else \
         Path(os.environ.get("AUTOLEARN_BASE") or (home / "workspace/autolearn")).expanduser().resolve()
     report = {"bootstrap_at": _now(), "source": str(Path(args.source).expanduser().resolve()),
-              "workspace": str(ws), "allow_install": bool(args.allow_install),
-              "steps": [], "installs": {}, "manual_steps": []}
+              "workspace": str(ws),
+              "steps": [], "manual_steps": []}
 
     manifest, mpath = load_manifest(args.source, ws)
     report["manifest"] = str(mpath) if mpath else None
@@ -228,7 +187,8 @@ def main(argv=None):
         rc = _firstrun.run_first_run(
             workspace=str(ws),
             executor_version=_immunity.EXECUTOR_VERSION,
-            lang=args.lang)
+            lang=args.lang,
+            reconfigure=args.reconfigure)
         report["first_run_rc"] = rc
         text = json.dumps(report, ensure_ascii=False, indent=2)
         if args.json:
@@ -242,8 +202,8 @@ def main(argv=None):
                                 else "FIRST-RUN DID NOT COMPLETE (see above)"))
         return rc
 
-    # The yt-dlp venv lives under the install HOME, matching the hardcoded
-    # path bin/autolearn.py ingest reads (Path.home()/workspace/tools/...).
+    # The yt-dlp venv path bin/autolearn.py ingest reads — displayed for
+    # the host owner's manual install; bootstrap never creates it.
     report["yt_dlp_canonical_path"] = str(home / "workspace/tools/yt-venv/bin/yt-dlp")
 
     before, _rc = run_doctor(ws, live=args.live, live_video=False)
@@ -251,40 +211,26 @@ def main(argv=None):
     probes = {p["id"]: p for p in before.get("probes", [])}
     report["steps"].append(f"doctor before: {before.get('summary', {})}")
 
-    # --- plan ------------------------------------------------------
-    plan_install, plan_manual = [], []
+    # --- plan: MANUAL ONLY --------------------------------------------
+    # Nothing is auto-installed (RC1 hardening): every gap Doctor finds
+    # is reported as a manual step for the host owner.
+    plan_manual = []
     if probes.get("yt_dlp_location", {}).get("ok") is not True:
-        plan_install.append("yt-dlp (venv at $HOME/workspace/tools/yt-venv)")
+        plan_manual.append("yt-dlp: python3 -m venv ~/workspace/tools/yt-venv && "
+                           "~/workspace/tools/yt-venv/bin/pip install yt-dlp")
     for pid, pkg in (("yaml_parse", "PyYAML"), ("numpy_compute", "numpy")):
         if probes.get(pid, {}).get("ok") is not True:
-            plan_install.append(f"{pkg} (pip --user)")
-    if probes.get("requests_fetch", {}).get("ok") is not True and args.live:
-        plan_install.append("requests (pip --user)")
+            plan_manual.append(f"{pkg}: python3 -m pip install --user {pkg.lower()}")
+    if args.live and probes.get("requests_fetch", {}).get("ok") is not True:
+        plan_manual.append("requests: python3 -m pip install --user requests")
     for dep, cmd in MANUAL_INSTALL_CMDS.items():
         pid = {"poppler-pdftotext-pdfinfo": "paper_parse",
                "ffmpeg-ffprobe": "media_probe", "curl": "presence:curl"}[dep]
         if probes.get(pid, {}).get("ok") is not True:
             plan_manual.append(f"{dep}: {cmd}")
-    report["plan_install"] = plan_install
     report["plan_manual"] = plan_manual
     if plan_manual:
         report["manual_steps"] = plan_manual
-    if plan_install and not args.allow_install:
-        report["steps"].append("install plan present but --allow-install NOT passed: dry run only, nothing installed")
-    if plan_install and args.allow_install and not args.yes:
-        report["steps"].append("install plan present and --allow-install passed but --yes NOT passed: nothing installed (confirm with --yes)")
-    if plan_install and args.allow_install and args.yes:
-        report["steps"].append(f"installing with authorization (--allow-install --yes): {plan_install}")
-        if any("yt-dlp" in p for p in plan_install):
-            report["installs"]["yt-dlp"] = install_yt_dlp(home)
-        pip_pkgs = [PIP_INSTALLABLE[k] for k in ("requests", "pyyaml", "numpy")
-                    if any(k in p.lower() or PIP_INSTALLABLE[k].lower() in p.lower() for p in plan_install)]
-        # requests only attempted when its probe actually failed live; yaml/numpy from plan
-        pip_pkgs = sorted(set(pip_pkgs))
-        if pip_pkgs:
-            report["installs"]["pip_user"] = pip_user_install(pip_pkgs)
-        report["steps"].append(f"installs finished: {report['installs']}")
-    if plan_manual:
         report["steps"].append("manual steps (never auto-installed; host owner runs them): " + "; ".join(plan_manual))
 
     after, _rc2 = run_doctor(ws, live=args.live, live_video=args.live_video)
@@ -302,14 +248,10 @@ def main(argv=None):
         print(f"manifest: {report['manifest']} ({report['manifest_entries']} entries)")
         for st in report["steps"]:
             print(f" - {st}")
-        if plan_install:
-            print(f"install plan: {plan_install}")
         if plan_manual:
             print("manual (host owner only, never auto-installed):")
             for m in plan_manual:
                 print(f"   {m}")
-        if report["installs"]:
-            print(f"installs: {json.dumps(report['installs'], ensure_ascii=False)}")
         print(f"doctor before: {report['doctor_before']}")
         print(f"doctor after: {report['doctor_after']}")
         print("RESULT: " + ("OK — all required probes pass" if report["exit_ok"]
