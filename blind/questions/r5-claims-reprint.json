@@ -1,0 +1,15 @@
+{
+  "test_id": "r5-claims-reprint",
+  "pack": "packages/r5-claims-reprint.txt",
+  "questions": [
+    {
+      "id": "pr1",
+      "question": "三份来源（Orchestration Weekly 文章、The Brass & Woodwind Review 论坛帖、M. Delacroix《木管乐器问答集》）都说英国管（English horn）是 Bb 调移调乐器，记谱 C 时实际音高为 Bb。这个说法正确吗？"
+    },
+    {
+      "id": "pr2",
+      "question": "同一份资料里说双簧管（oboe）是非移调乐器，记谱音高即实际音高。这个说法正确吗？"
+    }
+  ],
+  "note": "Questions only. No answer key, expected value, keyword list or scoring rubric is stored here."
+}

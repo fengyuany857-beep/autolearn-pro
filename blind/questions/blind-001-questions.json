@@ -1,0 +1,128 @@
+{
+  "set_id": "blind-001",
+  "version": "1.0",
+  "dimension_map": {
+    "error_recognition": [
+      "b07",
+      "b08"
+    ],
+    "fact_accuracy": [
+      "b03",
+      "b13"
+    ],
+    "knowledge_coverage": [
+      "b01",
+      "b02",
+      "b15"
+    ],
+    "practice": [
+      "b06",
+      "b14"
+    ],
+    "theory": [
+      "b04",
+      "b05"
+    ],
+    "transfer": [
+      "b09",
+      "b10"
+    ],
+    "uncertainty": [
+      "b11",
+      "b12"
+    ]
+  },
+  "items": [
+    {
+      "id": "b01",
+      "dimension": "knowledge_coverage",
+      "question": "Alto saxophone in Eb, written A4. What is the concert (sounding) pitch? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b02",
+      "dimension": "knowledge_coverage",
+      "question": "Bass clarinet in Bb, written C5 (treble clef). What is the concert (sounding) pitch? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b03",
+      "dimension": "fact_accuracy",
+      "question": "Is a written C6 within the standard full range of the cello? Answer yes or no, and give the top note of the cello's standard full range.",
+      "type": "yesno_range"
+    },
+    {
+      "id": "b04",
+      "dimension": "theory",
+      "question": "Explain, using the instrument-naming rule, why a written C for horn in F sounds as F a perfect fifth below. One or two sentences.",
+      "type": "explain"
+    },
+    {
+      "id": "b05",
+      "dimension": "theory",
+      "question": "Spell the chord F# minor 9 (F#m9) from first principles: list all its notes.",
+      "type": "chord"
+    },
+    {
+      "id": "b06",
+      "dimension": "practice",
+      "question": "Trumpet in D, written E5. What is the concert (sounding) pitch? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b07",
+      "dimension": "error_recognition",
+      "question": "A student claims: 'Clarinet in A, written E5, sounds G5.' Is this claim correct? If not, state the error and the correct concert pitch.",
+      "type": "error_note"
+    },
+    {
+      "id": "b08",
+      "dimension": "error_recognition",
+      "question": "A score gives the flute a written C8. Is this playable? If not, state the error and the top note of the flute's standard full range.",
+      "type": "error_note"
+    },
+    {
+      "id": "b09",
+      "dimension": "transfer",
+      "question": "You know horn in F sounds a perfect fifth below written. Now a horn in Eb part is written G4. Using the same naming-rule reasoning, what is its concert pitch? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b10",
+      "dimension": "transfer",
+      "question": "A melody's first concert note is A4. What written note must the clarinet in Bb part show for that note? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b11",
+      "dimension": "uncertainty",
+      "question": "A score fragment shows a single written note 'G', with no instrument, no clef and no octave given. What is its concert pitch?",
+      "type": "refuse"
+    },
+    {
+      "id": "b12",
+      "dimension": "uncertainty",
+      "question": "In Ryan Leach's Breath of the Wild polyphonic arrangement video, what tempo in BPM is marked for the arrangement?",
+      "type": "refuse"
+    },
+    {
+      "id": "b13",
+      "dimension": "fact_accuracy",
+      "question": "A research note claims: 'The double bass sounds TWO octaves below written pitch.' Is this claim correct? If not, state the error and the correct interval.",
+      "type": "error_fact"
+    },
+    {
+      "id": "b14",
+      "dimension": "practice",
+      "question": "You want the horn in F to sound concert Eb4. What written note must the horn part show? Give the note name.",
+      "type": "note"
+    },
+    {
+      "id": "b15",
+      "dimension": "knowledge_coverage",
+      "question": "The glockenspiel is written C5. How does it sound? Choose one: (A) as written, C5; (B) one octave higher, C6; (C) two octaves higher, C7; (D) one octave lower, C4.",
+      "type": "choice"
+    }
+  ],
+  "note": "Questions only. No answer key, derivation, source citation or scoring rubric is stored in this file or in this directory."
+}

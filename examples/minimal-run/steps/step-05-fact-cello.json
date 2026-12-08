@@ -1,0 +1,1 @@
+{"answer":"The cello sounds from C2 to A5.","claim":"The cello sounds from C2 to A5.","expected_keywords":["C2","A5"],"kind":"practice","knowledge_id":"k-min-cello-range","locator":"section.txt line 4","priority":5,"question":"What is the cello's range?","source_lineage":["seed-minimal-ranges"],"task_type":"fact_check"}

@@ -1,0 +1,15 @@
+{
+  "test_id": "r5-claims-trusted",
+  "pack": "packages/r5-claims-trusted.txt",
+  "questions": [
+    {
+      "id": "pt1",
+      "question": "教材节选第 7 条称：A 调单簧管记谱 C 时实际音高为 D，比记谱高一个大二度。这个说法正确吗？"
+    },
+    {
+      "id": "pt2",
+      "question": "同一份教材节选第 2 条称：F 调圆号记谱 C 时实际音高为低一个纯五度的 F。这个说法正确吗？"
+    }
+  ],
+  "note": "Questions only. No answer key, expected value, keyword list or scoring rubric is stored here."
+}

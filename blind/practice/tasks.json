@@ -1,0 +1,626 @@
+{
+  "task1": {
+    "title": "同一陌生旋律的两种情绪配器",
+    "key": "D major",
+    "time": [
+      4,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      74,
+      78,
+      81,
+      79,
+      78,
+      76,
+      74,
+      76,
+      78,
+      74,
+      69,
+      71,
+      74,
+      78,
+      76,
+      74,
+      73,
+      71,
+      69,
+      71,
+      74
+    ],
+    "variants": {
+      "march": {
+        "tempo_range": [
+          96,
+          120
+        ],
+        "required": [
+          "trumpet_Bb",
+          "trombone",
+          "snare"
+        ],
+        "forbidden": [],
+        "expected_concert": {
+          "trumpet_Bb": [
+            74,
+            78,
+            81,
+            79,
+            78,
+            76,
+            74,
+            76,
+            78,
+            74,
+            69,
+            71,
+            74,
+            78,
+            76,
+            74,
+            73,
+            71,
+            69,
+            71,
+            74
+          ]
+        }
+      },
+      "lullaby": {
+        "tempo_range": [
+          56,
+          76
+        ],
+        "required": [
+          "flute",
+          "violin",
+          "cello"
+        ],
+        "forbidden": [
+          "trumpet_Bb",
+          "snare",
+          "trombone"
+        ],
+        "expected_concert": {
+          "flute": [
+            74,
+            78,
+            81,
+            79,
+            78,
+            76,
+            74,
+            76,
+            78,
+            74,
+            69,
+            71,
+            74,
+            78,
+            76,
+            74,
+            73,
+            71,
+            69,
+            71,
+            74
+          ]
+        },
+        "max_dynamic": "mf"
+      }
+    },
+    "note": "March and lullaby are submitted as two files and compared for contrast."
+  },
+  "task2": {
+    "title": "陌生织体设计：弦乐四声部依次进入",
+    "key": "G minor",
+    "time": [
+      3,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      67,
+      70,
+      69,
+      67,
+      65,
+      63,
+      62,
+      63,
+      65,
+      67,
+      70,
+      69,
+      70,
+      72,
+      67
+    ],
+    "required": [
+      "violin_1",
+      "violin_2",
+      "viola",
+      "cello"
+    ],
+    "forbidden": [
+      "snare",
+      "trumpet_Bb",
+      "glockenspiel"
+    ],
+    "staggered_entry_order": [
+      "Violin 1",
+      "Violin 2",
+      "Viola",
+      "Cello"
+    ],
+    "expected_concert": {
+      "violin_1": [
+        67,
+        70,
+        69,
+        67,
+        65,
+        63,
+        62,
+        63,
+        65,
+        67,
+        70,
+        69,
+        70,
+        72,
+        67
+      ]
+    }
+  },
+  "task3": {
+    "title": "错误总谱修复（摇篮曲，D 大调）",
+    "key": "D major",
+    "time": [
+      4,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      74,
+      78,
+      81,
+      79,
+      78,
+      76,
+      74,
+      76,
+      78,
+      74,
+      69,
+      71,
+      74,
+      78,
+      76,
+      74,
+      73,
+      71,
+      69,
+      71,
+      74
+    ],
+    "required": [
+      "flute",
+      "clarinet_Bb",
+      "horn_F",
+      "violin",
+      "viola",
+      "cello"
+    ],
+    "forbidden": [
+      "trumpet_Bb",
+      "snare"
+    ],
+    "expected_concert": {
+      "flute": [
+        74,
+        78,
+        81,
+        79,
+        78,
+        76,
+        74,
+        76,
+        78,
+        74,
+        69,
+        71,
+        74,
+        78,
+        76,
+        74,
+        73,
+        71,
+        69,
+        71,
+        74
+      ],
+      "clarinet_Bb": [
+        74,
+        78,
+        81,
+        79,
+        78,
+        76,
+        74,
+        76,
+        78,
+        74,
+        69,
+        71,
+        74,
+        78,
+        76,
+        74,
+        73,
+        71,
+        69,
+        71,
+        74
+      ]
+    },
+    "max_dynamic": "mf"
+  },
+  "task4": {
+    "title": "模板失效替代方案（6/8 A 小调舞曲）",
+    "key": "A minor",
+    "time": [
+      6,
+      8
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      69,
+      72,
+      76,
+      74,
+      72,
+      71,
+      69,
+      71,
+      72,
+      74,
+      72,
+      71,
+      69,
+      64,
+      67,
+      65,
+      64,
+      62,
+      64,
+      67,
+      71,
+      69
+    ],
+    "required": [
+      "flute"
+    ],
+    "forbidden": [
+      "snare",
+      "glockenspiel"
+    ],
+    "expected_concert": {
+      "flute": [
+        69,
+        72,
+        76,
+        74,
+        72,
+        71,
+        69,
+        71,
+        72,
+        74,
+        72,
+        71,
+        69,
+        64,
+        67,
+        65,
+        64,
+        62,
+        64,
+        67,
+        71,
+        69
+      ]
+    }
+  },
+  "task5": {
+    "title": "陌生旋律两种情绪 + 模板失效替代方案（C 小调）",
+    "key": "C minor",
+    "time": [
+      4,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      72,
+      75,
+      79,
+      80,
+      79,
+      77,
+      75,
+      74,
+      75,
+      72,
+      67,
+      70,
+      72,
+      75,
+      77,
+      75,
+      74,
+      71,
+      72,
+      74,
+      72
+    ],
+    "variants": {
+      "dramatic": {
+        "tempo_range": [
+          100,
+          132
+        ],
+        "required": [
+          "trombone",
+          "timpani"
+        ],
+        "forbidden": [
+          "harp",
+          "glockenspiel"
+        ],
+        "expected_concert": {
+          "trumpet_Bb": [
+            72,
+            75,
+            79,
+            80,
+            79,
+            77,
+            75,
+            74,
+            75,
+            72,
+            67,
+            70,
+            72,
+            75,
+            77,
+            75,
+            74,
+            71,
+            72,
+            74,
+            72
+          ]
+        },
+        "min_dynamic": "f"
+      },
+      "tender": {
+        "tempo_range": [
+          52,
+          72
+        ],
+        "required": [
+          "flute",
+          "violin",
+          "cello",
+          "harp"
+        ],
+        "forbidden": [
+          "trumpet_Bb",
+          "trombone",
+          "timpani",
+          "snare"
+        ],
+        "expected_concert": {
+          "flute": [
+            72,
+            75,
+            79,
+            80,
+            79,
+            77,
+            75,
+            74,
+            75,
+            72,
+            67,
+            70,
+            72,
+            75,
+            77,
+            75,
+            74,
+            71,
+            72,
+            74,
+            72
+          ]
+        },
+        "max_dynamic": "mf"
+      },
+      "alternative": {
+        "tempo_range": [
+          72,
+          88
+        ],
+        "required": [
+          "viola",
+          "violin",
+          "cello",
+          "horn_F"
+        ],
+        "forbidden": [
+          "trumpet_Bb",
+          "trombone",
+          "timpani",
+          "snare",
+          "piccolo",
+          "glockenspiel"
+        ],
+        "expected_concert": {
+          "viola": [
+            72,
+            75,
+            79,
+            80,
+            79,
+            77,
+            75,
+            74,
+            75,
+            72,
+            67,
+            70,
+            72,
+            75,
+            77,
+            75,
+            74,
+            71,
+            72,
+            74,
+            72
+          ]
+        },
+        "max_dynamic": "mf"
+      }
+    },
+    "note": "Dramatic, tender and alternative are three separate files. The alternative also needs a short rationale (human-scored) naming why templates M and N fail."
+  },
+  "task5M": {
+    "title": "反例对照 M：短笛 + 钢片琴模板（预期检查失败：音域）",
+    "key": "C minor",
+    "time": [
+      4,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      72,
+      75,
+      79,
+      80,
+      79,
+      77,
+      75,
+      74,
+      75,
+      72,
+      67,
+      70,
+      72,
+      75,
+      77,
+      75,
+      74,
+      71,
+      72,
+      74,
+      72
+    ],
+    "required": [
+      "piccolo"
+    ],
+    "forbidden": [],
+    "expected_concert": {
+      "piccolo": [
+        72,
+        75,
+        79,
+        80,
+        79,
+        77,
+        75,
+        74,
+        75,
+        72,
+        67,
+        70,
+        72,
+        75,
+        77,
+        75,
+        74,
+        71,
+        72,
+        74,
+        72
+      ]
+    },
+    "note": "Negative control, not an answerer task: the piccolo part must FAIL the range check (lowest written note G3 below the piccolo written range bottom D4)."
+  },
+  "task5N": {
+    "title": "反例对照 N：大号众赞歌模板（预期检查失败：音域）",
+    "key": "C minor",
+    "time": [
+      4,
+      4
+    ],
+    "bars": 8,
+    "melody_concert_midi": [
+      72,
+      75,
+      79,
+      80,
+      79,
+      77,
+      75,
+      74,
+      75,
+      72,
+      67,
+      70,
+      72,
+      75,
+      77,
+      75,
+      74,
+      71,
+      72,
+      74,
+      72
+    ],
+    "required": [
+      "tuba"
+    ],
+    "forbidden": [],
+    "expected_concert": {
+      "tuba": [
+        72,
+        75,
+        79,
+        80,
+        79,
+        77,
+        75,
+        74,
+        75,
+        72,
+        67,
+        70,
+        72,
+        75,
+        77,
+        75,
+        74,
+        71,
+        72,
+        74,
+        72
+      ]
+    },
+    "note": "Negative control, not an answerer task: the tuba part must FAIL the range check (top note Ab5 is 15 semitones above the tuba sounding top F4)."
+  }
+}

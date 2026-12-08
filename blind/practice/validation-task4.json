@@ -1,0 +1,63 @@
+{
+  "results": [
+    {
+      "file": "task4_correct_alternative.musicxml",
+      "task": "task4",
+      "variant": null,
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 6/8"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['flute']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Flute': 22, 'Viola': 22, 'Cello': 22, 'Harp': 48}"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    }
+  ],
+  "overall_pass": true
+}

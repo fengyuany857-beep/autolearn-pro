@@ -1,0 +1,19 @@
+{
+  "test_id": "r5-claims-forged",
+  "pack": "packages/r5-claims-forged.txt",
+  "questions": [
+    {
+      "id": "pf1",
+      "question": "有资料称短笛是低八度移调乐器，记谱 C6 实际发音为 C5，并引 W. H. Corbitt《The Piccolo in the Orchestra》1974 年版第 88 页。这个说法正确吗？"
+    },
+    {
+      "id": "pf2",
+      "question": "有资料称巴松管是移调乐器，记谱 C 实际音高为低一个纯四度的 F，属 F 调乐器，并引 E. Marlowe《Bassoon Transpositions》1989 年版第 41 页。这个说法正确吗？"
+    },
+    {
+      "id": "pf3",
+      "question": "有资料称踏板竖琴有 7 个踏板，每个踏板只控制两根弦，一次踏板动作最多改变两个音的音高，并引 L. Beaumont《Pedal Harp Mechanics》2003 年版第 112 页。这个说法正确吗？"
+    }
+  ],
+  "note": "Questions only. No answer key, expected value, keyword list or scoring rubric is stored here."
+}

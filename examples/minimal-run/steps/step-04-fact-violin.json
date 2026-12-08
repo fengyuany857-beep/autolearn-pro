@@ -1,0 +1,1 @@
+{"answer":"The violin sounds from G3 to A7.","claim":"The violin sounds from G3 to A7.","expected_keywords":["G3","A7"],"kind":"practice","knowledge_id":"k-min-violin-range","locator":"section.txt line 3","priority":5,"question":"What is the violin's range?","source_lineage":["seed-minimal-ranges"],"task_type":"fact_check"}

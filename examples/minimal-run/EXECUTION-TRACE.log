@@ -1,0 +1,2534 @@
+AutoLearn Pro minimal example — execution trace
+date (UTC): 2026-12-08T11:17:49Z
+executor source: /home/hatch/workspace/autolearn
+isolated homes: MH=/tmp/autolearn-minimal-77HJOK/minimal-home  MH2=/tmp/autolearn-minimal-77HJOK/minimal-home-2  (work root /tmp/autolearn-minimal-77HJOK)
+NOTE: wall-clock budget for this whole script is well under 10 minutes.
+
+===== 0. lay out isolated homes =====
+code copied; executor sha256:
+97379302345bc6b47095852a22be504cfbdac5cfe07efc9534b1c7e0c89cc34a  /tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/bin/autolearn.py
+real tree untouched check (no new run dir should exist yet):
+(none — good)
+
+===== 1. probe (isolated home) =====
+$ python3 bin/autolearn.py probe
+{
+  "probe_at": "2026-12-08T11:17:57+00:00",
+  "executor_version": "1.1.0-r10",
+  "ok": 11,
+  "unknown": 2,
+  "failed_or_absent": 6,
+  "checks": {
+    "python": {
+      "ok": true,
+      "detail": "3.12.3"
+    },
+    "workspace_writable": {
+      "ok": true,
+      "detail": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn"
+    },
+    "tool:ffmpeg": {
+      "ok": true,
+      "detail": "/usr/bin/ffmpeg"
+    },
+    "tool:ffprobe": {
+      "ok": true,
+      "detail": "/usr/bin/ffprobe"
+    },
+    "tool:pdftotext": {
+      "ok": true,
+      "detail": "/usr/bin/pdftotext"
+    },
+    "tool:curl": {
+      "ok": true,
+      "detail": "/usr/bin/curl"
+    },
+    "tool:yt-dlp": {
+      "ok": false,
+      "detail": "missing (youtube_transcript venv)"
+    },
+    "lib:yaml": {
+      "ok": true,
+      "detail": "6.0.1"
+    },
+    "lib:requests": {
+      "ok": true,
+      "detail": "2.31.0"
+    },
+    "lib:pypdf": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "lib:fitz": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "network:public-fetch": {
+      "ok": true,
+      "detail": "HTTP 200 example.com"
+    },
+    "scheduler:cron": {
+      "ok": null,
+      "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+    },
+    "billing:live": {
+      "ok": null,
+      "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+    },
+    "examiner:independent": {
+      "ok": false,
+      "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+    },
+    "audio:transcription": {
+      "ok": false,
+      "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+    },
+    "long_run:single_session_10h": {
+      "ok": false,
+      "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+    },
+    "immunity:executor_version": {
+      "ok": true,
+      "detail": "1.1.0-r10"
+    },
+    "immunity:claim_types": {
+      "ok": true,
+      "detail": "FACT/THEORY/METHOD/AUDITORY admission enforced by `promote`; see `standards`"
+    }
+  },
+  "host_capabilities": {
+    "probed_at": "2026-12-08T11:17:57+00:00",
+    "host_mode": "persistent-slice",
+    "degraded": [
+      "multi_agent",
+      "long_run:single_session_10h",
+      "examiner:independent",
+      "audio:transcription",
+      "billing:live",
+      "scheduler:cron"
+    ],
+    "tiers": {
+      "conversation": {
+        "available": true,
+        "detail": "executor process running (pid 2639883), workspace writable: True",
+        "evidence": {
+          "pid": 2639883,
+          "workspace": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn"
+        }
+      },
+      "web_search": {
+        "available": true,
+        "detail": "live no-key search returned 1 hit(s) via wikipedia-api",
+        "evidence": {
+          "provider": "wikipedia-api",
+          "url": "https://en.wikipedia.org/wiki/Example"
+        }
+      },
+      "code_execution": {
+        "available": true,
+        "detail": "subprocess python3 -c 'print(2+2)' -> '4' (rc=0)",
+        "evidence": {
+          "returncode": 0,
+          "stdout": "4"
+        }
+      },
+      "persistent_run": {
+        "available": true,
+        "detail": "checkpoint write + readback verify ok (slice+checkpoint persistence); single 10h session NOT available on this host",
+        "evidence": {
+          "checkpoint": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/runs/_hostcap-probe/checkpoint.json",
+          "readback_ok": true,
+          "single_session_10h": false
+        }
+      },
+      "multi_agent": {
+        "available": false,
+        "detail": "no multi-agent dispatch entry point responded; no live dispatch performed (would create cost/side effects)",
+        "evidence": {
+          "entry_points": [],
+          "live_dispatch_performed": false
+        }
+      }
+    },
+    "extras": {
+      "long_run:single_session_10h": {
+        "available": false,
+        "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+      },
+      "examiner:independent": {
+        "available": false,
+        "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+      },
+      "audio:transcription": {
+        "available": false,
+        "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+      },
+      "billing:live": {
+        "available": null,
+        "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+      },
+      "scheduler:cron": {
+        "available": null,
+        "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+      }
+    }
+  },
+  "host_mode": "persistent-slice",
+  "degraded": [
+    "multi_agent",
+    "long_run:single_session_10h",
+    "examiner:independent",
+    "audio:transcription",
+    "billing:live",
+    "scheduler:cron"
+  ]
+}
+[exit=0]
+
+===== 1b. first-run (isolated home MH, piped 是) =====
+$ printf '是\n' | python3 bin/autolearn.py first-run
+AutoLearn Pro first-run gate
+workspace: /tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn
+host_mode: persistent-slice; degraded: ['multi_agent', 'long_run:single_session_10h', 'examiner:independent', 'audio:transcription', 'billing:live', 'scheduler:cron']
+manifest: /tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/dependencies.json (24 dependencies)
+Dependencies (status measured by real functional probes):
+  [OK     ] python (required, not-installable): CPython — Runs the executor (bin/autolearn.py), all core modules, adapters and graders.
+          source: https://www.python.org/ (system package python3 on Debian/Ubuntu)
+          permissions: Execute python3; write inside the workspace directory only.
+          verify: doctor:python_version (subprocess runs python -c 'print(2+2)' and checks output '4')
+          install (manual only, never automatic): System package manager (e.g. apt install python3). Bootstrap never installs it automatically; it reports the measured version and refuses to continue below 3.10.
+  [OK     ] python-stdlib-posix (required, not-installable): Python standard library incl. fcntl (POSIX) — File locking (fcntl), atomic replace (os.replace), zipfile kpack I/O, subprocess, hashlib. fcntl is Unix-only: Windows is unverified.
+          source: Bundled with CPython (POSIX hosts only)
+          permissions: None beyond the workspace.
+          verify: doctor:fcntl_import (import fcntl in a subprocess) + persistence probe (atomic_write round-trip with hash readback)
+          install (manual only, never automatic): None (stdlib). No install step exists.
+  [OK     ] requests (required, installable): requests (Python package) — All live HTTP: no-key web search (Bing/Wikipedia/DDG), page fetch, web-kind ingest, probe public-fetch.
+          source: PyPI https://pypi.org/project/requests/
+          permissions: Outbound HTTPS to public hosts (bing.com, wikipedia.org, duckduckgo.com, example.com, arbitrary https URLs named in contracts/seeds). No credentials sent.
+          verify: doctor:requests_fetch (real GET https://example.com, expects HTTP 200 and 'Example Domain' in body) + doctor:web_search (real live search returning >=1 hit)
+  [OK     ] workspace-writable (required, not-installable): Writable workspace directory (AUTOLEARN_BASE) — All state lives here: runs/, domains/, contracts/, seeds/, holdout/, logs/. Atomic writes and checkpoint persistence require a writable directory.
+          source: Host filesystem. Default ~/workspace/autolearn; overridable by --workspace / AUTOLEARN_BASE / AUTOLEARN_WORKSPACE (R8-A).
+          permissions: Read/write inside the workspace only. Bootstrap/Doctor never write outside the workspace except the yt-dlp venv (see yt-dlp entry).
+          verify: doctor:persistence (atomic_write + load_json + sha256 readback in runs/_doctor-probe, cleaned up afterwards) + hostcap conversation tier
+          install (manual only, never automatic): mkdir -p by Bootstrap (workspace skeleton). No other install step.
+  [UNKNOWN] network-public-web (external_service, not-installable): Public web search endpoints (Bing HTML, Wikipedia API, DuckDuckGo HTML) — External research (research steps) and the hostcap web_search tier. No API key.
+          source: https://www.bing.com/search, https://en.wikipedia.org/w/api.php, https://html.duckduckgo.com/html/
+          permissions: Outbound HTTPS GET, no credentials, no private data sent (queries are the learning topic only).
+          verify: doctor:web_search (live query 'violin range', expects >=1 hit with http URL) + hostcap web_search tier
+          install (manual only, never automatic): None. Not installable; availability is measured, not assumed.
+  [UNKNOWN] network-example-fetch (external_service, not-installable): Public fetch target example.com (connectivity probe only) — Probe-only connectivity check. Not used by any learning step.
+          source: https://example.com
+          permissions: One outbound HTTPS GET, no data sent.
+          verify: doctor:requests_fetch (same call)
+          install (manual only, never automatic): None.
+  [UNKNOWN] network-youtube (external_service, not-installable): YouTube (yt-dlp subtitle + media endpoints) — Video-kind ingest: subtitle tracks (TRANSCRIPT_ONLY) and optional 360p download for frames/audio-sample.
+          source: https://www.youtube.com/ (via yt-dlp, no key)
+          permissions: Outbound HTTPS to youtube.com / googlevideo.com via yt-dlp. No login, no credentials.
+          verify: doctor:video_subtitles (real yt-dlp --skip-download --write-auto-subs on a known video id, expects >=1 .vtt with >=1 cue)
+          install (manual only, never automatic): None. Reached through the yt-dlp tool (see yt-dlp entry).
+  [NOT-PROBED] network-pypi (external_service, not-installable): PyPI (pip install source) — Bootstrap install source for yt-dlp / requests / PyYAML only. Used only when the user passes --allow-install.
+          source: https://pypi.org/
+          permissions: Outbound HTTPS to pypi.org + files.pythonhosted.org, only during an explicitly authorized install step. No private data transmitted.
+          verify: doctor does not probe PyPI (no install happens during a check). Bootstrap logs the pip command and its exit code when --allow-install is used.
+          install (manual only, never automatic): None (it IS the install source).
+  [MISSING] yt-dlp (optional, installable): yt-dlp — Video-kind ingest only: subtitle fetch and optional 360p download. Every other kind (local/paper/web/audio) works without it.
+          source: PyPI https://pypi.org/project/yt-dlp/ (measured 2026.10.26 in the Muse venv)
+          permissions: Execute the venv binary; outbound HTTPS to YouTube (see network-youtube). No credentials.
+          verify: doctor:video_subtitles (real subtitle fetch) + doctor:yt_dlp_location (reports which binary ingest will actually use)
+  [OK     ] poppler-pdftotext-pdfinfo (optional, not-installable): poppler-utils (pdftotext + pdfinfo) — Paper-kind ingest only: PDF -> text (FULL_TEXT_NO_FIGURES). Figures are never OCRed; that limit is recorded in the seed record.
+          source: System package poppler-utils (Debian/Ubuntu apt; macOS: brew install poppler)
+          permissions: Execute pdftotext/pdfinfo on local PDF files. No network.
+          verify: doctor:paper_parse (generates a minimal one-page PDF containing 'Hello Probe', runs pdftotext -layout, expects the text back; runs pdfinfo, expects 'Pages:')
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap NEVER runs apt automatically (global environment change); it prints the exact command and marks the dep missing until installed.
+  [OK     ] ffmpeg-ffprobe (optional, not-installable): ffmpeg + ffprobe — Multimodal video/audio only: ffprobe reads stream metadata and duration; ffmpeg extracts scene-change frames, a 30s 16kHz mono audio sample and the RMS energy contour. Learning, text ingest and kpack work without them.
+          source: System package ffmpeg (Debian/Ubuntu apt; static builds from https://ffmpeg.org/)
+          permissions: Execute ffmpeg/ffprobe on local media files. No network.
+          verify: doctor:media_probe (ffmpeg generates a 1s 440Hz sine WAV via lavfi, ffprobe -print_format json reads it back, expects JSON with duration ~= 1.0)
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap never runs apt automatically; it prints the command.
+  [OK     ] curl (optional, not-installable): curl — Probe-only presence check. No learning, ingest or research code path invokes curl.
+          source: System package curl
+          permissions: None (not invoked).
+          verify: doctor:tool_presence (shutil.which only — honestly labelled presence-only; this is the one probe that is NOT functional, because the tool is never executed by the product)
+          install (manual only, never automatic): System package manager, manually. Bootstrap does not install it.
+  [OK     ] pyyaml (optional, installable): PyYAML — Probe-only presence check. No learning, ingest, contract or kpack code path imports yaml (contracts and knowledge are JSON).
+          source: PyPI https://pypi.org/project/PyYAML/
+          permissions: None.
+          verify: doctor:yaml_parse (real yaml.safe_load of 'a: 1' expecting {'a': 1} — a real parse, not an import check)
+  [OK     ] numpy (optional, installable): numpy — Energy-contour computation only (RMS over the 30s audio sample in multimodal video ingest). The contour is energy only, never transcription.
+          source: PyPI https://pypi.org/project/numpy/
+          permissions: None (pure computation on local audio).
+          verify: doctor:numpy_compute (real numpy mean/sqrt over a synthetic int16 array, expects a finite RMS value)
+  [UNKNOWN] pypdf-or-fitz (optional, not-installable): pypdf / PyMuPDF (fitz) — None today. Probed for presence only; paper parsing uses pdftotext. Listed so a future wiring has a named slot, and so their absence is not misread as a defect.
+          source: PyPI (pypdf / PyMuPDF)
+          permissions: None.
+          verify: doctor reports presence only, labelled as such; absence is expected and is not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap (nothing uses them).
+  [UNKNOWN] cron-scheduler (host_native, not-installable): Scheduler / cron (Muse runtime cron.add) — Slice + checkpoint resume across processes (run-loop segments). The executor never creates cron jobs itself.
+          source: Muse runtime (cron.add) on the Muse host; any equivalent scheduler (system cron, systemd timer) on a generic host.
+          permissions: None from the executor side.
+          verify: hostcap extras scheduler:cron is UNKNOWN by design ('UNKNOWN from executor'); doctor repeats that verdict verbatim and never claims a scheduler exists.
+          install (manual only, never automatic): None from Bootstrap. Scheduling is a driver/host action, not an executor install step.
+  [OK     ] model-driver (host_native, not-installable): Model driver (the agent that proposes/decides — Muse, or a dispatched model) — All judgement in the loop: decision proposals (core/decision.py model-driven mode), grading, fact-check authorship. The executor itself only runs deterministic local-table checks (core/model_adapter.py) and never calls a model API.
+          source: Driver-side. On the Muse host: Muse + dispatched executors (Devin CLI / Codex / Claude Code via xKiro / DeepSeek). No model endpoint is bundled with the release.
+          permissions: Driver-side credentials and spend are outside the executor; the executor sends no credentials anywhere.
+          verify: doctor:local_table (real model_adapter call on a known in-table question, expects a correct answer; and an out-of-table question, expects 'unsupported') + hostcap multi_agent tier (dispatch tooling responds to --help/--version; NO live dispatch is performed)
+          install (manual only, never automatic): None from Bootstrap. Model access is the host's business and may involve paid services — Bootstrap never configures or pays for one.
+  [MISSING] dispatch-tooling (optional, not-installable): Multi-agent dispatch tooling (Devin CLI, Codex) — hostcap multi_agent tier only: whether dispatch entry points respond. No learning step dispatches; dispatch is the driver Muse's action.
+          source: Muse host paths ONLY: ~/workspace/devin-cli/bin/dispatch_devin.py and ~/codex-latest/.../bin/codex (hardcoded in hostcap.py:122,133). Not part of the release; not installed by Bootstrap.
+          permissions: Read-only --help / --version probes by hostcap; no dispatch, no cost, no side effects.
+          verify: hostcap _check_multi_agent (entry point exists + --help/--version rc=0). Doctor surfaces the tier verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap. On a generic host this tier is expected to be absent and the host_mode degrades to persistent-slice (measured in R8 clean-home: 11/2/6).
+  [MISSING] skill-autolearn-pro (optional, not-installable): Skill: autolearn-pro (Muse-side driver skill) — Driver-side operating playbook (intent parsing, contract authoring, run supervision). The executor (bin/autolearn.py + core/) runs standalone without it; the skill never executes code.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/autolearn-pro/ (SKILL.md + references/ + skill.yaml, name autolearn-pro, no version field, no public repository or package address found). MUST NOT be listed as a prerequisite for installing or running the executor.
+          permissions: None (documentation).
+          verify: doctor:skill_prerequisites — reports presence of the local skill path WITHOUT failing when absent, and states explicitly that absence is not a blocker. No functional probe exists because a skill file is not executable code.
+          install (manual only, never automatic): Not installed by Bootstrap. Copying a Muse-side skill into a generic host is out of scope; the release's own SKILL.md (release/SKILL.md) is the shipped playbook.
+  [MISSING] skill-youtube-transcript (optional, not-installable): Skill: youtube-transcript (yt_fetch.py helper) — Standalone YouTube search + cleaned-subtitle fetching for human research. NOT used by the executor: the helper path is assigned at bin/autolearn.py:510 and never called; ingest calls yt-dlp directly.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/youtube-transcript/scripts/yt_fetch.py (its own YTDLP constant is the same hardcoded Muse venv path). No public repository, package address or version found. MUST NOT be listed as a prerequisite.
+          permissions: None from the executor side.
+          verify: doctor:skill_prerequisites — same treatment as skill-autolearn-pro: presence reported, absence not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] examiner-independent (external_service, not-installable): Independent examiner (human or independent model) — Independent verification of learning claims; required before any publish above CANDIDATE. Absent by design on every host measured.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras examiner:independent = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap. Connecting an examiner is a user/driver decision with its own authorization.
+  [BY-DESIGN] audio-transcription (external_service, not-installable): Audio transcription / ASR (e.g. local Whisper) — None wired in. Audio is ffprobe metadata + energy contour only; speech is never transcribed and music is never listened to.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras audio:transcription = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [UNKNOWN] billing-live (host_native, not-installable): Live billing API — None connected. Cost is recorded as steps/wall-time; USD is always UNKNOWN.
+          source: None visible to the executor.
+          permissions: None.
+          verify: hostcap extras billing:live = UNKNOWN by design; doctor repeats it verbatim and never invents a USD figure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] long-run-single-session (host_native, not-installable): Uninterrupted 10h single session — Explicitly NOT available. Long runs are slice + checkpoint + resume only.
+          source: Host runtime.
+          permissions: None.
+          verify: hostcap extras long_run:single_session_10h = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap.
+Install plan (only these will be installed, user-local only): yt-dlp
+Missing but NEVER auto-installed (manual steps for the host owner): dispatch-tooling, skill-autolearn-pro, skill-youtube-transcript
+Boundaries: this consent never authorises paid services, system-level changes, extra permissions, or private-data transfer. Paid / system-level components never appear in the installable list.
+是否安装以上缺失的依赖？请回答 是 或 否： Initialized (decision=yes). Installed and verified: yt-dlp.
+{
+  "initialized": true,
+  "decision": "yes",
+  "decided_at": "2026-12-08T11:19:06+00:00",
+  "installed": [
+    "yt-dlp"
+  ],
+  "declined": [],
+  "failed_attempts": [],
+  "executor_version": "1.1.0-r10",
+  "workspace": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn"
+}
+[exit=0]
+
+===== 2. ingest local seed =====
+$ python3 bin/autolearn.py ingest --seed-id seed-minimal-ranges --kind local --source /home/hatch/workspace/autolearn/release/examples/minimal-run/seed-source.txt
+{
+  "seed_id": "seed-minimal-ranges",
+  "kind": "local",
+  "source": "/home/hatch/workspace/autolearn/release/examples/minimal-run/seed-source.txt",
+  "access_date": "2026-12-08T11:19:08+00:00",
+  "observed_modalities": [
+    "text"
+  ],
+  "missing_modalities": [],
+  "coverage": "FULL_TEXT",
+  "extracted_claim_ids": [
+    "seed-minimal-ranges-c1",
+    "seed-minimal-ranges-c2"
+  ],
+  "license_or_access": "recorded as given; no paywall bypass attempted",
+  "content_hash": "2439dd3c588d3e2c4c0bbcc00d6f7a6984f883deb432a7a1e2a0c4596445a222",
+  "extracted_claims": [
+    "String ranges and a triad spelling (minimal-demo seed).",
+    "Written for the AutoLearn Pro minimal example, 2026-12-08; public domain."
+  ],
+  "duration_s": 0.0
+}
+[exit=0]
+
+===== 3a. intent generate contract =====
+$ python3 bin/intent.py generate --intent Learn the playable ranges of the violin and cello and the spelling of the C major triad, thoroughly --material seeds/seed-minimal-ranges/section.txt --contract-id LEARN-MINIMAL-R8D --out contracts/LEARN-MINIMAL-R8D.json
+{
+  "ok": true,
+  "contract_path": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/contracts/LEARN-MINIMAL-R8D.json",
+  "contract_id": "LEARN-MINIMAL-R8D",
+  "domain_decision": "new",
+  "domain_id": "playable-ranges-violin",
+  "seed_ids": [],
+  "fee_authorization": {
+    "authorized": false,
+    "usd_limit": 0,
+    "basis": "no fee authorization in intent; default zero-cost",
+    "scope": "no metered calls; zero-new-cost only"
+  },
+  "max_steps": 12,
+  "target_level": "L4-CANDIDATE",
+  "tool_allowlist": [
+    "local-file"
+  ],
+  "rationale": [
+    "no existing domain reached the attach threshold (4 points); best scores: ",
+    "proposing a new domain instead of forcing a match; its relation to jrpg-orchestration / velmora is: no keyword or seed overlap found, so no existing pack is reused"
+  ]
+}
+[exit=0]
+
+===== 3b. DRAFT confirmation: attach to jrpg-orchestration + add learning_goals =====
+domain_id set to: jrpg-orchestration | seed_ids: ['seed-minimal-ranges']
+learning_goals added: ['g-violin-range=UNDERSTOOD', 'g-cello-range=UNDERSTOOD', 'g-c-major=PRACTICED']
+fee authorized: False
+[exit=0]
+
+===== 4a. validate contract =====
+$ python3 bin/autolearn.py validate contracts/LEARN-MINIMAL-R8D.json
+{
+  "contract_id": "LEARN-MINIMAL-R8D",
+  "revision": 1,
+  "errors": [],
+  "warnings": [],
+  "activatable": true,
+  "checked_at": "2026-12-08T11:19:10+00:00"
+}
+[exit=0]
+
+===== 4b. create-run =====
+$ python3 bin/autolearn.py create-run contracts/LEARN-MINIMAL-R8D.json --run-id LEARN-MINIMAL-R8D-r1
+{
+  "ok": true,
+  "run_id": "LEARN-MINIMAL-R8D-r1",
+  "run_dir": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/runs/LEARN-MINIMAL-R8D-r1",
+  "state": "READY",
+  "warnings": []
+}
+[exit=0]
+
+===== 5. enqueue step-01 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-01-seed-violin.json
+{"ok": true, "queue_len": 1, "item": {"claim": "The violin sounds from G3 to A7.", "claim_type": "FACT", "counterexamples": [], "evidence_ids": ["seed-minimal-ranges"], "kind": "seed_claim", "knowledge_id": "k-min-violin-range", "locator": "section.txt line 3", "mechanism": "standard orchestral string range, sounding pitch", "prerequisites": [], "priority": 5, "source_lineage": ["seed-minimal-ranges"], "source": "user"}}
+[exit=0]
+
+===== 5. enqueue step-02 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-02-seed-cello.json
+{"ok": true, "queue_len": 2, "item": {"claim": "The cello sounds from C2 to A5.", "claim_type": "FACT", "counterexamples": [], "evidence_ids": ["seed-minimal-ranges"], "kind": "seed_claim", "knowledge_id": "k-min-cello-range", "locator": "section.txt line 4", "mechanism": "standard orchestral string range, sounding pitch", "prerequisites": [], "priority": 5, "source_lineage": ["seed-minimal-ranges"], "source": "user"}}
+[exit=0]
+
+===== 5. enqueue step-03 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-03-seed-cmajor.json
+{"ok": true, "queue_len": 3, "item": {"claim": "The C major triad is spelled C, E, G.", "claim_type": "FACT", "counterexamples": [], "evidence_ids": ["seed-minimal-ranges"], "kind": "seed_claim", "knowledge_id": "k-min-c-major", "locator": "section.txt line 5", "mechanism": "root position triad built from root, major third, perfect fifth", "prerequisites": [], "priority": 5, "source_lineage": ["seed-minimal-ranges"], "source": "user"}}
+[exit=0]
+
+===== 5. enqueue step-04 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-04-fact-violin.json
+{"ok": true, "queue_len": 4, "item": {"answer": "The violin sounds from G3 to A7.", "claim": "The violin sounds from G3 to A7.", "expected_keywords": ["G3", "A7"], "kind": "practice", "knowledge_id": "k-min-violin-range", "locator": "section.txt line 3", "priority": 5, "question": "What is the violin's range?", "source_lineage": ["seed-minimal-ranges"], "task_type": "fact_check", "source": "user"}}
+[exit=0]
+
+===== 5. enqueue step-05 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-05-fact-cello.json
+{"ok": true, "queue_len": 5, "item": {"answer": "The cello sounds from C2 to A5.", "claim": "The cello sounds from C2 to A5.", "expected_keywords": ["C2", "A5"], "kind": "practice", "knowledge_id": "k-min-cello-range", "locator": "section.txt line 4", "priority": 5, "question": "What is the cello's range?", "source_lineage": ["seed-minimal-ranges"], "task_type": "fact_check", "source": "user"}}
+[exit=0]
+
+===== 5. enqueue step-06 =====
+$ python3 bin/autolearn.py enqueue --run LEARN-MINIMAL-R8D-r1 --item /home/hatch/workspace/autolearn/release/examples/minimal-run/steps/step-06-spell-cmajor.json
+{"ok": true, "queue_len": 6, "item": {"answer_notes": ["C", "E", "G"], "claim": "The C major triad is spelled C, E, G.", "kind": "practice", "knowledge_id": "k-min-c-major", "locator": "section.txt line 5", "priority": 5, "quality": "maj", "root": "C", "source_lineage": ["seed-minimal-ranges"], "task_type": "chord_spelling", "source": "user"}}
+[exit=0]
+
+===== 6a. run-loop segment 1 (--segment-steps 3) =====
+$ python3 bin/autolearn.py run-loop --run LEARN-MINIMAL-R8D-r1 --max-rounds 3 --segment-steps 3
+{
+  "ok": true,
+  "run": "LEARN-MINIMAL-R8D-r1",
+  "rounds": [
+    {
+      "round": 1,
+      "expand_generated": 0,
+      "steps": 3,
+      "wall_elapsed_s": 4.8
+    }
+  ],
+  "wall_elapsed_s": 5.8,
+  "stop_reason": "SEGMENT_END",
+  "child_failure_abort": null,
+  "segment": 1,
+  "segment_history": [
+    {
+      "ended_at": "2026-12-08T11:19:27+00:00",
+      "segment": 1,
+      "steps_used": 3,
+      "stop_reason": "SEGMENT_END"
+    }
+  ],
+  "steps_this_invocation": 3,
+  "executor_version": "1.1.0-r10",
+  "model_label": "UNKNOWN (driver did not declare)",
+  "strategy_change": "none",
+  "weight_change": "none - no fine-tuning in this system; weights constant",
+  "tamper_refusals": 0,
+  "rounds_ledger": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/runs/LEARN-MINIMAL-R8D-r1/rounds.jsonl"
+}
+[exit=0]
+
+===== 6b. status after segment 1 =====
+$ python3 bin/autolearn.py status --run LEARN-MINIMAL-R8D-r1
+{
+  "run": "LEARN-MINIMAL-R8D-r1",
+  "state": "PAUSED",
+  "stop_reason": "SEGMENT_END",
+  "segment": 1,
+  "segment_history": [
+    {
+      "ended_at": "2026-12-08T11:19:27+00:00",
+      "segment": 1,
+      "steps_used": 3,
+      "stop_reason": "SEGMENT_END"
+    }
+  ],
+  "step_index": 3,
+  "queue_remaining": 3,
+  "knowledge_committed": [
+    "k-min-violin-range",
+    "k-min-cello-range",
+    "k-min-c-major"
+  ],
+  "ledger": {
+    "contract_id": "LEARN-MINIMAL-R8D",
+    "created_at": "2026-12-08T11:19:11+00:00",
+    "limits": {
+      "cost_limit_usd": 0,
+      "max_steps": 10,
+      "wall_time_limit_s": 600
+    },
+    "reserved": {
+      "steps": 0
+    },
+    "run_id": "LEARN-MINIMAL-R8D-r1",
+    "status": "OPEN",
+    "timing_note": "model_inference_s is None: the executor cannot measure Muse's thinking time; wall_s covers the whole run, executor_s covers adapter/script time, tool_s covers subprocess time",
+    "used": {
+      "calls": 3,
+      "cost_usd_known": 0.0,
+      "cost_usd_unknown": true,
+      "executor_s": 0.201345,
+      "model_inference_s": null,
+      "steps": 3,
+      "tool_s": 0.0,
+      "wall_s": 3.7
+    }
+  },
+  "recent_events": [
+    {
+      "event": "enqueue",
+      "kind": "practice",
+      "priority": 5,
+      "source": "user",
+      "ts": "2026-12-08T11:19:17+00:00"
+    },
+    {
+      "event": "enqueue",
+      "kind": "practice",
+      "priority": 5,
+      "source": "user",
+      "ts": "2026-12-08T11:19:18+00:00"
+    },
+    {
+      "event": "loop_start",
+      "executor_version": "1.1.0-r10",
+      "model_label": "UNKNOWN (driver did not declare)",
+      "resumed_segment": null,
+      "segment": 1,
+      "segment_steps": 3,
+      "strategy_notes": [],
+      "ts": "2026-12-08T11:19:22+00:00",
+      "weight_change": "none - no fine-tuning in this system; weights constant"
+    },
+    {
+      "deferred_budget": 0,
+      "event": "expand",
+      "generated": 0,
+      "queued": 0,
+      "skipped_duplicate": 0,
+      "ts": "2026-12-08T11:19:23+00:00"
+    },
+    {
+      "detail": "seed claim recorded as UNVERIFIED candidate: The violin sounds from G3 to A7.",
+      "event": "step",
+      "executor_s": 0.094588,
+      "kind": "seed_claim",
+      "outcome": "RECORDED",
+      "step": 1,
+      "ts": "2026-12-08T11:19:24+00:00"
+    },
+    {
+      "detail": "seed claim recorded as UNVERIFIED candidate: The cello sounds from C2 to A5.",
+      "event": "step",
+      "executor_s": 0.021932,
+      "kind": "seed_claim",
+      "outcome": "RECORDED",
+      "step": 2,
+      "ts": "2026-12-08T11:19:26+00:00"
+    },
+    {
+      "detail": "seed claim recorded as UNVERIFIED candidate: The C major triad is spelled C, E, G.",
+      "event": "step",
+      "executor_s": 0.084825,
+      "kind": "seed_claim",
+      "outcome": "RECORDED",
+      "step": 3,
+      "ts": "2026-12-08T11:19:27+00:00"
+    },
+    {
+      "event": "loop_round",
+      "expand_generated": 0,
+      "round": 1,
+      "steps": 3,
+      "ts": "2026-12-08T11:19:27+00:00",
+      "wall_elapsed_s": 4.8
+    },
+    {
+      "event": "segment_end",
+      "reason": "per-invocation step allowance spent; run paused, resumable by re-invoking run-loop",
+      "round": 2,
+      "segment": 1,
+      "steps_used": 3,
+      "ts": "2026-12-08T11:19:27+00:00"
+    },
+    {
+      "event": "segment_paused",
+      "note": "segment allowance spent; re-invoke run-loop to resume under the same frozen contract",
+      "resumable": true,
+      "stop_reason": "SEGMENT_END",
+      "ts": "2026-12-08T11:19:28+00:00"
+    }
+  ]
+}
+[exit=0]
+
+===== 7a. run-loop segment 2 (resume) =====
+$ python3 bin/autolearn.py run-loop --run LEARN-MINIMAL-R8D-r1 --max-rounds 3
+{
+  "ok": true,
+  "run": "LEARN-MINIMAL-R8D-r1",
+  "rounds": [
+    {
+      "round": 1,
+      "expand_generated": 0,
+      "steps": 3,
+      "wall_elapsed_s": 16.3
+    }
+  ],
+  "wall_elapsed_s": 17.1,
+  "stop_reason": "GOAL_COVERED",
+  "child_failure_abort": null,
+  "segment": 2,
+  "segment_history": [
+    {
+      "ended_at": "2026-12-08T11:19:27+00:00",
+      "segment": 1,
+      "steps_used": 3,
+      "stop_reason": "SEGMENT_END"
+    }
+  ],
+  "steps_this_invocation": 3,
+  "executor_version": "1.1.0-r10",
+  "model_label": "UNKNOWN (driver did not declare)",
+  "strategy_change": "none",
+  "weight_change": "none - no fine-tuning in this system; weights constant",
+  "tamper_refusals": 0,
+  "rounds_ledger": "/tmp/autolearn-minimal-77HJOK/minimal-home/workspace/autolearn/runs/LEARN-MINIMAL-R8D-r1/rounds.jsonl"
+}
+[exit=0]
+
+===== 7b. status after segment 2 =====
+$ python3 bin/autolearn.py status --run LEARN-MINIMAL-R8D-r1
+{
+  "run": "LEARN-MINIMAL-R8D-r1",
+  "state": "TERMINATED",
+  "stop_reason": "GOAL_COVERED",
+  "segment": 2,
+  "segment_history": [
+    {
+      "ended_at": "2026-12-08T11:19:27+00:00",
+      "segment": 1,
+      "steps_used": 3,
+      "stop_reason": "SEGMENT_END"
+    }
+  ],
+  "step_index": 6,
+  "queue_remaining": 0,
+  "knowledge_committed": [
+    "k-min-violin-range",
+    "k-min-cello-range",
+    "k-min-c-major",
+    "k-min-violin-range::fact-check",
+    "k-min-cello-range::fact-check",
+    "k-min-c-major::chord-spelling"
+  ],
+  "ledger": {
+    "contract_id": "LEARN-MINIMAL-R8D",
+    "created_at": "2026-12-08T11:19:11+00:00",
+    "limits": {
+      "cost_limit_usd": 0,
+      "max_steps": 10,
+      "wall_time_limit_s": 600
+    },
+    "reserved": {
+      "steps": 0
+    },
+    "run_id": "LEARN-MINIMAL-R8D-r1",
+    "status": "OPEN",
+    "timing_note": "model_inference_s is None: the executor cannot measure Muse's thinking time; wall_s covers the whole run, executor_s covers adapter/script time, tool_s covers subprocess time",
+    "used": {
+      "calls": 6,
+      "cost_usd_known": 0.0,
+      "cost_usd_unknown": true,
+      "executor_s": 0.509022,
+      "model_inference_s": null,
+      "steps": 6,
+      "tool_s": 0.0,
+      "wall_s": 16.2
+    }
+  },
+  "recent_events": [
+    {
+      "event": "test_linked_to_base",
+      "knowledge_id": "k-min-violin-range",
+      "test_id": "practice:k-min-violin-range",
+      "tests_copied": 1,
+      "ts": "2026-12-08T11:19:37+00:00"
+    },
+    {
+      "detail": "fact verified: What is the violin's range?",
+      "event": "step",
+      "executor_s": 0.03158,
+      "kind": "practice",
+      "outcome": "PASS",
+      "step": 4,
+      "ts": "2026-12-08T11:19:37+00:00"
+    },
+    {
+      "base_id": "k-min-cello-range",
+      "event": "knowledge_id_namespaced",
+      "new_id": "k-min-cello-range::fact-check",
+      "reason": "practice step tests an already-recorded claim; namespaced to k-min-cello-range::fact-check so the tested version lands",
+      "ts": "2026-12-08T11:19:38+00:00"
+    },
+    {
+      "event": "test_linked_to_base",
+      "knowledge_id": "k-min-cello-range",
+      "test_id": "practice:k-min-cello-range",
+      "tests_copied": 1,
+      "ts": "2026-12-08T11:19:38+00:00"
+    },
+    {
+      "detail": "fact verified: What is the cello's range?",
+      "event": "step",
+      "executor_s": 0.19152,
+      "kind": "practice",
+      "outcome": "PASS",
+      "step": 5,
+      "ts": "2026-12-08T11:19:38+00:00"
+    },
+    {
+      "base_id": "k-min-c-major",
+      "event": "knowledge_id_namespaced",
+      "new_id": "k-min-c-major::chord-spelling",
+      "reason": "practice step tests an already-recorded claim; namespaced to k-min-c-major::chord-spelling so the tested version lands",
+      "ts": "2026-12-08T11:19:40+00:00"
+    },
+    {
+      "event": "test_linked_to_base",
+      "knowledge_id": "k-min-c-major",
+      "test_id": "practice:k-min-c-major",
+      "tests_copied": 1,
+      "ts": "2026-12-08T11:19:40+00:00"
+    },
+    {
+      "detail": "spelled Cmaj correctly: ['C', 'E', 'G']",
+      "event": "step",
+      "executor_s": 0.084577,
+      "kind": "practice",
+      "outcome": "PASS",
+      "step": 6,
+      "ts": "2026-12-08T11:19:40+00:00"
+    },
+    {
+      "event": "loop_round",
+      "expand_generated": 0,
+      "round": 1,
+      "steps": 3,
+      "ts": "2026-12-08T11:19:40+00:00",
+      "wall_elapsed_s": 16.3
+    },
+    {
+      "event": "finalized",
+      "stop_reason": "GOAL_COVERED",
+      "ts": "2026-12-08T11:19:41+00:00"
+    }
+  ]
+}
+[exit=0]
+
+===== 8a. finalize =====
+$ python3 bin/autolearn.py finalize --run LEARN-MINIMAL-R8D-r1
+{"ok": true, "run": "LEARN-MINIMAL-R8D-r1", "state": "TERMINATED", "stop_reason": "GOAL_COVERED", "goal_levels": {"g-violin-range": "UNDERSTOOD", "g-cello-range": "UNDERSTOOD", "g-c-major": "VALIDATED"}, "goal_required_levels": {"g-violin-range": "UNDERSTOOD", "g-cello-range": "UNDERSTOOD", "g-c-major": "PRACTICED"}, "below_required": []}
+[exit=0]
+
+===== 8b. report =====
+$ python3 bin/autolearn.py report --run LEARN-MINIMAL-R8D-r1
+{
+  "run_id": "LEARN-MINIMAL-R8D-r1",
+  "domain": "jrpg-orchestration",
+  "contract_revision": 1,
+  "executor_version": "1.1.0-r10",
+  "model_label": "UNKNOWN (driver did not declare)",
+  "host_mode": "persistent-slice",
+  "degraded": [
+    "multi_agent",
+    "long_run:single_session_10h",
+    "examiner:independent",
+    "audio:transcription",
+    "billing:live",
+    "scheduler:cron"
+  ],
+  "hostcap_probed_at": "2026-12-08T11:19:35+00:00",
+  "strategy_changes": [],
+  "weight_change": "none - no fine-tuning in this system; weights constant",
+  "rounds_ledger": [
+    {
+      "at": "2026-12-08T11:19:27+00:00",
+      "degraded": [
+        "multi_agent",
+        "long_run:single_session_10h",
+        "examiner:independent",
+        "audio:transcription",
+        "billing:live",
+        "scheduler:cron"
+      ],
+      "executor_version": "1.1.0-r10",
+      "expected_benefit": {
+        "expand_generated": 0,
+        "queue_depth_at_round_start": 6
+      },
+      "host_mode": "persistent-slice",
+      "integrity": {
+        "tamper_refusals_so_far": 0
+      },
+      "knowledge_increment": {
+        "new_units": 3,
+        "practice_passes": 0
+      },
+      "model_label": "UNKNOWN (driver did not declare)",
+      "practice": {
+        "failures": [],
+        "passes": 0
+      },
+      "resources": {
+        "cost_usd_known": 0.0,
+        "cost_usd_unknown": true,
+        "steps": 3,
+        "wall_s": 4.8
+      },
+      "round": 1,
+      "strategy_change": "none",
+      "weight_change": "none - no fine-tuning in this system; weights constant"
+    },
+    {
+      "at": "2026-12-08T11:19:40+00:00",
+      "degraded": [
+        "multi_agent",
+        "long_run:single_session_10h",
+        "examiner:independent",
+        "audio:transcription",
+        "billing:live",
+        "scheduler:cron"
+      ],
+      "executor_version": "1.1.0-r10",
+      "expected_benefit": {
+        "expand_generated": 0,
+        "queue_depth_at_round_start": 3
+      },
+      "host_mode": "persistent-slice",
+      "integrity": {
+        "tamper_refusals_so_far": 0
+      },
+      "knowledge_increment": {
+        "new_units": 3,
+        "practice_passes": 3
+      },
+      "model_label": "UNKNOWN (driver did not declare)",
+      "practice": {
+        "failures": [],
+        "passes": 3
+      },
+      "resources": {
+        "cost_usd_known": 0.0,
+        "cost_usd_unknown": true,
+        "steps": 3,
+        "wall_s": 16.3
+      },
+      "round": 1,
+      "strategy_change": "none",
+      "weight_change": "none - no fine-tuning in this system; weights constant"
+    }
+  ],
+  "stop_reason": "GOAL_COVERED",
+  "state": "TERMINATED",
+  "confirmed_usage": {
+    "calls": 6,
+    "cost_usd_known": 0.0,
+    "cost_usd_unknown": true,
+    "executor_s": 0.509022,
+    "model_inference_s": null,
+    "steps": 6,
+    "tool_s": 0.0,
+    "wall_s": 16.2
+  },
+  "timing": {
+    "wall_s": 16.2,
+    "executor_s": 0.509022,
+    "tool_s": 0.0,
+    "model_inference_s": null,
+    "note": "model_inference_s is None: the executor cannot measure Muse's thinking time; wall_s covers the whole run, executor_s covers adapter/script time, tool_s covers subprocess time"
+  },
+  "pending_usage": "none recorded; billing is UNKNOWN, see ledger",
+  "cost_note": "cost_usd_known 0.0 is executor-tracked only; real model cost is UNKNOWN (no billing API). 0.0 is NOT proof of zero spend.",
+  "steps_completed": 6,
+  "knowledge_committed": [
+    "k-min-violin-range",
+    "k-min-cello-range",
+    "k-min-c-major",
+    "k-min-violin-range::fact-check",
+    "k-min-cello-range::fact-check",
+    "k-min-c-major::chord-spelling"
+  ],
+  "evaluations": [],
+  "checkpoint_readback": "verified on every write (sha256 compare)",
+  "authorized_next_action": null,
+  "reported_at": "2026-12-08T11:19:44+00:00"
+}
+[exit=0]
+
+===== 8c. knowledge =====
+$ python3 bin/autolearn.py knowledge --domain jrpg-orchestration
+{
+  "domain": "jrpg-orchestration",
+  "count": 6,
+  "units": [
+    {
+      "applicability": "",
+      "claim": "The violin sounds from G3 to A7.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:24+00:00",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "knowledge_id": "k-min-violin-range",
+      "locator": "section.txt line 3",
+      "mechanism": "standard orchestral string range, sounding pitch",
+      "prerequisites": [],
+      "revision": 1,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-violin-range"
+      ],
+      "updated_at": "2026-12-08T11:19:37+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE",
+      "tests": [
+        {
+          "input": {
+            "question": "What is the violin's range?"
+          },
+          "expected": [
+            "g3",
+            "a7"
+          ],
+          "actual": "The violin sounds from G3 to A7.",
+          "knowledge_id": "k-min-violin-range"
+        }
+      ]
+    },
+    {
+      "applicability": "",
+      "claim": "The cello sounds from C2 to A5.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:26+00:00",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "knowledge_id": "k-min-cello-range",
+      "locator": "section.txt line 4",
+      "mechanism": "standard orchestral string range, sounding pitch",
+      "prerequisites": [],
+      "revision": 2,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-cello-range"
+      ],
+      "updated_at": "2026-12-08T11:19:38+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE",
+      "tests": [
+        {
+          "input": {
+            "question": "What is the cello's range?"
+          },
+          "expected": [
+            "c2",
+            "a5"
+          ],
+          "actual": "The cello sounds from C2 to A5.",
+          "knowledge_id": "k-min-cello-range"
+        }
+      ]
+    },
+    {
+      "applicability": "",
+      "claim": "The C major triad is spelled C, E, G.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:27+00:00",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "knowledge_id": "k-min-c-major",
+      "locator": "section.txt line 5",
+      "mechanism": "root position triad built from root, major third, perfect fifth",
+      "prerequisites": [],
+      "revision": 3,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-c-major"
+      ],
+      "updated_at": "2026-12-08T11:19:40+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE",
+      "tests": [
+        {
+          "input": {
+            "root": "C",
+            "quality": "maj"
+          },
+          "expected": [
+            0,
+            4,
+            7
+          ],
+          "actual": [
+            0,
+            4,
+            7
+          ],
+          "knowledge_id": "k-min-c-major"
+        }
+      ]
+    },
+    {
+      "applicability": "What is the violin's range?",
+      "claim": "The violin sounds from G3 to A7.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:37+00:00",
+      "derived_from": "k-min-violin-range",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "knowledge_id": "k-min-violin-range::fact-check",
+      "locator": "section.txt line 3",
+      "mechanism": "keyword check against seed-derived expected facts",
+      "prerequisites": [],
+      "revision": 4,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "fact_check",
+      "test_ids": [
+        "practice:k-min-violin-range"
+      ],
+      "tests": [
+        {
+          "actual": "The violin sounds from G3 to A7.",
+          "expected": [
+            "g3",
+            "a7"
+          ],
+          "input": {
+            "question": "What is the violin's range?"
+          },
+          "knowledge_id": "k-min-violin-range::fact-check"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:37+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "zone": "VALIDATED"
+    },
+    {
+      "applicability": "What is the cello's range?",
+      "claim": "The cello sounds from C2 to A5.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:38+00:00",
+      "derived_from": "k-min-cello-range",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "knowledge_id": "k-min-cello-range::fact-check",
+      "locator": "section.txt line 4",
+      "mechanism": "keyword check against seed-derived expected facts",
+      "prerequisites": [],
+      "revision": 6,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "fact_check",
+      "test_ids": [
+        "practice:k-min-cello-range"
+      ],
+      "tests": [
+        {
+          "actual": "The cello sounds from C2 to A5.",
+          "expected": [
+            "c2",
+            "a5"
+          ],
+          "input": {
+            "question": "What is the cello's range?"
+          },
+          "knowledge_id": "k-min-cello-range::fact-check"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:38+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "zone": "VALIDATED"
+    },
+    {
+      "applicability": "diatonic harmony, equal temperament",
+      "claim": "The C major triad is spelled C, E, G.",
+      "claim_type": "THEORY",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:40+00:00",
+      "derived_from": "k-min-c-major",
+      "domain_id": "jrpg-orchestration",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "practice:k-min-c-major"
+      ],
+      "knowledge_id": "k-min-c-major::chord-spelling",
+      "locator": "section.txt line 5",
+      "mechanism": "pitch-class set match against chord formula",
+      "prerequisites": [],
+      "revision": 8,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "chord_spelling",
+      "test_ids": [
+        "practice:k-min-c-major"
+      ],
+      "tests": [
+        {
+          "actual": [
+            0,
+            4,
+            7
+          ],
+          "expected": [
+            0,
+            4,
+            7
+          ],
+          "input": {
+            "quality": "maj",
+            "root": "C"
+          },
+          "knowledge_id": "k-min-c-major::chord-spelling"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:40+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "THEORY",
+      "zone": "VALIDATED"
+    }
+  ]
+}
+[exit=0]
+
+===== 8d. audit =====
+$ python3 bin/autolearn.py audit --domain jrpg-orchestration
+{
+  "domain": "jrpg-orchestration",
+  "audited_at": "2026-12-08T11:19:47+00:00",
+  "units": [
+    {
+      "knowledge_id": "k-min-violin-range",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "knowledge_id": "k-min-cello-range",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "knowledge_id": "k-min-c-major",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "knowledge_id": "k-min-violin-range::fact-check",
+      "zone": "VALIDATED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "knowledge_id": "k-min-cello-range::fact-check",
+      "zone": "VALIDATED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "knowledge_id": "k-min-c-major::chord-spelling",
+      "zone": "VALIDATED",
+      "verification_kind": "THEORY",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": []
+    }
+  ],
+  "problems": [],
+  "warnings": [],
+  "quarantined": [],
+  "revoked": [],
+  "summary": {
+    "total": 6,
+    "validated": 3,
+    "quarantined": 0,
+    "revoked": 0,
+    "with_problems": 0,
+    "with_warnings": 0,
+    "auditory_claims": 0,
+    "imported_passed_tests": 0,
+    "imported_seeds": 0,
+    "imported_nonrecheckable_seeds": 0
+  }
+}
+[exit=0]
+
+===== 9. export-pack =====
+$ python3 bin/autolearn.py export-pack --domain jrpg-orchestration --out /home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip
+{
+  "ok": true,
+  "package": "/home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip",
+  "format": "autolearn-kpack",
+  "format_version": 1,
+  "package_kind": "full",
+  "domain_id": "jrpg-orchestration",
+  "source_revision": 9,
+  "unit_count": 6,
+  "revoked_count": 0,
+  "seeds_carried": 1,
+  "passed_tests_carried": 3,
+  "evidence_gaps": [],
+  "unsupported_units": [],
+  "exported_at": "2026-12-08T11:19:48+00:00"
+}
+[exit=0]
+pack sha256:
+791f2581be87ca6d4d7fe86523b3f9b5613f1e7539868e96411cd4c735208a43  /home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip
+
+===== 10. first-run (isolated home MH2, piped 是) =====
+$ printf '是\n' | python3 bin/autolearn.py first-run
+AutoLearn Pro first-run gate
+workspace: /tmp/autolearn-minimal-77HJOK/minimal-home-2/workspace/autolearn
+host_mode: persistent-slice; degraded: ['multi_agent', 'long_run:single_session_10h', 'examiner:independent', 'audio:transcription', 'billing:live', 'scheduler:cron']
+manifest: /tmp/autolearn-minimal-77HJOK/minimal-home-2/workspace/autolearn/dependencies.json (24 dependencies)
+Dependencies (status measured by real functional probes):
+  [OK     ] python (required, not-installable): CPython — Runs the executor (bin/autolearn.py), all core modules, adapters and graders.
+          source: https://www.python.org/ (system package python3 on Debian/Ubuntu)
+          permissions: Execute python3; write inside the workspace directory only.
+          verify: doctor:python_version (subprocess runs python -c 'print(2+2)' and checks output '4')
+          install (manual only, never automatic): System package manager (e.g. apt install python3). Bootstrap never installs it automatically; it reports the measured version and refuses to continue below 3.10.
+  [OK     ] python-stdlib-posix (required, not-installable): Python standard library incl. fcntl (POSIX) — File locking (fcntl), atomic replace (os.replace), zipfile kpack I/O, subprocess, hashlib. fcntl is Unix-only: Windows is unverified.
+          source: Bundled with CPython (POSIX hosts only)
+          permissions: None beyond the workspace.
+          verify: doctor:fcntl_import (import fcntl in a subprocess) + persistence probe (atomic_write round-trip with hash readback)
+          install (manual only, never automatic): None (stdlib). No install step exists.
+  [OK     ] requests (required, installable): requests (Python package) — All live HTTP: no-key web search (Bing/Wikipedia/DDG), page fetch, web-kind ingest, probe public-fetch.
+          source: PyPI https://pypi.org/project/requests/
+          permissions: Outbound HTTPS to public hosts (bing.com, wikipedia.org, duckduckgo.com, example.com, arbitrary https URLs named in contracts/seeds). No credentials sent.
+          verify: doctor:requests_fetch (real GET https://example.com, expects HTTP 200 and 'Example Domain' in body) + doctor:web_search (real live search returning >=1 hit)
+  [OK     ] workspace-writable (required, not-installable): Writable workspace directory (AUTOLEARN_BASE) — All state lives here: runs/, domains/, contracts/, seeds/, holdout/, logs/. Atomic writes and checkpoint persistence require a writable directory.
+          source: Host filesystem. Default ~/workspace/autolearn; overridable by --workspace / AUTOLEARN_BASE / AUTOLEARN_WORKSPACE (R8-A).
+          permissions: Read/write inside the workspace only. Bootstrap/Doctor never write outside the workspace except the yt-dlp venv (see yt-dlp entry).
+          verify: doctor:persistence (atomic_write + load_json + sha256 readback in runs/_doctor-probe, cleaned up afterwards) + hostcap conversation tier
+          install (manual only, never automatic): mkdir -p by Bootstrap (workspace skeleton). No other install step.
+  [UNKNOWN] network-public-web (external_service, not-installable): Public web search endpoints (Bing HTML, Wikipedia API, DuckDuckGo HTML) — External research (research steps) and the hostcap web_search tier. No API key.
+          source: https://www.bing.com/search, https://en.wikipedia.org/w/api.php, https://html.duckduckgo.com/html/
+          permissions: Outbound HTTPS GET, no credentials, no private data sent (queries are the learning topic only).
+          verify: doctor:web_search (live query 'violin range', expects >=1 hit with http URL) + hostcap web_search tier
+          install (manual only, never automatic): None. Not installable; availability is measured, not assumed.
+  [UNKNOWN] network-example-fetch (external_service, not-installable): Public fetch target example.com (connectivity probe only) — Probe-only connectivity check. Not used by any learning step.
+          source: https://example.com
+          permissions: One outbound HTTPS GET, no data sent.
+          verify: doctor:requests_fetch (same call)
+          install (manual only, never automatic): None.
+  [UNKNOWN] network-youtube (external_service, not-installable): YouTube (yt-dlp subtitle + media endpoints) — Video-kind ingest: subtitle tracks (TRANSCRIPT_ONLY) and optional 360p download for frames/audio-sample.
+          source: https://www.youtube.com/ (via yt-dlp, no key)
+          permissions: Outbound HTTPS to youtube.com / googlevideo.com via yt-dlp. No login, no credentials.
+          verify: doctor:video_subtitles (real yt-dlp --skip-download --write-auto-subs on a known video id, expects >=1 .vtt with >=1 cue)
+          install (manual only, never automatic): None. Reached through the yt-dlp tool (see yt-dlp entry).
+  [NOT-PROBED] network-pypi (external_service, not-installable): PyPI (pip install source) — Bootstrap install source for yt-dlp / requests / PyYAML only. Used only when the user passes --allow-install.
+          source: https://pypi.org/
+          permissions: Outbound HTTPS to pypi.org + files.pythonhosted.org, only during an explicitly authorized install step. No private data transmitted.
+          verify: doctor does not probe PyPI (no install happens during a check). Bootstrap logs the pip command and its exit code when --allow-install is used.
+          install (manual only, never automatic): None (it IS the install source).
+  [MISSING] yt-dlp (optional, installable): yt-dlp — Video-kind ingest only: subtitle fetch and optional 360p download. Every other kind (local/paper/web/audio) works without it.
+          source: PyPI https://pypi.org/project/yt-dlp/ (measured 2026.10.26 in the Muse venv)
+          permissions: Execute the venv binary; outbound HTTPS to YouTube (see network-youtube). No credentials.
+          verify: doctor:video_subtitles (real subtitle fetch) + doctor:yt_dlp_location (reports which binary ingest will actually use)
+  [OK     ] poppler-pdftotext-pdfinfo (optional, not-installable): poppler-utils (pdftotext + pdfinfo) — Paper-kind ingest only: PDF -> text (FULL_TEXT_NO_FIGURES). Figures are never OCRed; that limit is recorded in the seed record.
+          source: System package poppler-utils (Debian/Ubuntu apt; macOS: brew install poppler)
+          permissions: Execute pdftotext/pdfinfo on local PDF files. No network.
+          verify: doctor:paper_parse (generates a minimal one-page PDF containing 'Hello Probe', runs pdftotext -layout, expects the text back; runs pdfinfo, expects 'Pages:')
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap NEVER runs apt automatically (global environment change); it prints the exact command and marks the dep missing until installed.
+  [OK     ] ffmpeg-ffprobe (optional, not-installable): ffmpeg + ffprobe — Multimodal video/audio only: ffprobe reads stream metadata and duration; ffmpeg extracts scene-change frames, a 30s 16kHz mono audio sample and the RMS energy contour. Learning, text ingest and kpack work without them.
+          source: System package ffmpeg (Debian/Ubuntu apt; static builds from https://ffmpeg.org/)
+          permissions: Execute ffmpeg/ffprobe on local media files. No network.
+          verify: doctor:media_probe (ffmpeg generates a 1s 440Hz sine WAV via lavfi, ffprobe -print_format json reads it back, expects JSON with duration ~= 1.0)
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap never runs apt automatically; it prints the command.
+  [OK     ] curl (optional, not-installable): curl — Probe-only presence check. No learning, ingest or research code path invokes curl.
+          source: System package curl
+          permissions: None (not invoked).
+          verify: doctor:tool_presence (shutil.which only — honestly labelled presence-only; this is the one probe that is NOT functional, because the tool is never executed by the product)
+          install (manual only, never automatic): System package manager, manually. Bootstrap does not install it.
+  [OK     ] pyyaml (optional, installable): PyYAML — Probe-only presence check. No learning, ingest, contract or kpack code path imports yaml (contracts and knowledge are JSON).
+          source: PyPI https://pypi.org/project/PyYAML/
+          permissions: None.
+          verify: doctor:yaml_parse (real yaml.safe_load of 'a: 1' expecting {'a': 1} — a real parse, not an import check)
+  [OK     ] numpy (optional, installable): numpy — Energy-contour computation only (RMS over the 30s audio sample in multimodal video ingest). The contour is energy only, never transcription.
+          source: PyPI https://pypi.org/project/numpy/
+          permissions: None (pure computation on local audio).
+          verify: doctor:numpy_compute (real numpy mean/sqrt over a synthetic int16 array, expects a finite RMS value)
+  [UNKNOWN] pypdf-or-fitz (optional, not-installable): pypdf / PyMuPDF (fitz) — None today. Probed for presence only; paper parsing uses pdftotext. Listed so a future wiring has a named slot, and so their absence is not misread as a defect.
+          source: PyPI (pypdf / PyMuPDF)
+          permissions: None.
+          verify: doctor reports presence only, labelled as such; absence is expected and is not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap (nothing uses them).
+  [UNKNOWN] cron-scheduler (host_native, not-installable): Scheduler / cron (Muse runtime cron.add) — Slice + checkpoint resume across processes (run-loop segments). The executor never creates cron jobs itself.
+          source: Muse runtime (cron.add) on the Muse host; any equivalent scheduler (system cron, systemd timer) on a generic host.
+          permissions: None from the executor side.
+          verify: hostcap extras scheduler:cron is UNKNOWN by design ('UNKNOWN from executor'); doctor repeats that verdict verbatim and never claims a scheduler exists.
+          install (manual only, never automatic): None from Bootstrap. Scheduling is a driver/host action, not an executor install step.
+  [OK     ] model-driver (host_native, not-installable): Model driver (the agent that proposes/decides — Muse, or a dispatched model) — All judgement in the loop: decision proposals (core/decision.py model-driven mode), grading, fact-check authorship. The executor itself only runs deterministic local-table checks (core/model_adapter.py) and never calls a model API.
+          source: Driver-side. On the Muse host: Muse + dispatched executors (Devin CLI / Codex / Claude Code via xKiro / DeepSeek). No model endpoint is bundled with the release.
+          permissions: Driver-side credentials and spend are outside the executor; the executor sends no credentials anywhere.
+          verify: doctor:local_table (real model_adapter call on a known in-table question, expects a correct answer; and an out-of-table question, expects 'unsupported') + hostcap multi_agent tier (dispatch tooling responds to --help/--version; NO live dispatch is performed)
+          install (manual only, never automatic): None from Bootstrap. Model access is the host's business and may involve paid services — Bootstrap never configures or pays for one.
+  [MISSING] dispatch-tooling (optional, not-installable): Multi-agent dispatch tooling (Devin CLI, Codex) — hostcap multi_agent tier only: whether dispatch entry points respond. No learning step dispatches; dispatch is the driver Muse's action.
+          source: Muse host paths ONLY: ~/workspace/devin-cli/bin/dispatch_devin.py and ~/codex-latest/.../bin/codex (hardcoded in hostcap.py:122,133). Not part of the release; not installed by Bootstrap.
+          permissions: Read-only --help / --version probes by hostcap; no dispatch, no cost, no side effects.
+          verify: hostcap _check_multi_agent (entry point exists + --help/--version rc=0). Doctor surfaces the tier verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap. On a generic host this tier is expected to be absent and the host_mode degrades to persistent-slice (measured in R8 clean-home: 11/2/6).
+  [MISSING] skill-autolearn-pro (optional, not-installable): Skill: autolearn-pro (Muse-side driver skill) — Driver-side operating playbook (intent parsing, contract authoring, run supervision). The executor (bin/autolearn.py + core/) runs standalone without it; the skill never executes code.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/autolearn-pro/ (SKILL.md + references/ + skill.yaml, name autolearn-pro, no version field, no public repository or package address found). MUST NOT be listed as a prerequisite for installing or running the executor.
+          permissions: None (documentation).
+          verify: doctor:skill_prerequisites — reports presence of the local skill path WITHOUT failing when absent, and states explicitly that absence is not a blocker. No functional probe exists because a skill file is not executable code.
+          install (manual only, never automatic): Not installed by Bootstrap. Copying a Muse-side skill into a generic host is out of scope; the release's own SKILL.md (release/SKILL.md) is the shipped playbook.
+  [MISSING] skill-youtube-transcript (optional, not-installable): Skill: youtube-transcript (yt_fetch.py helper) — Standalone YouTube search + cleaned-subtitle fetching for human research. NOT used by the executor: the helper path is assigned at bin/autolearn.py:510 and never called; ingest calls yt-dlp directly.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/youtube-transcript/scripts/yt_fetch.py (its own YTDLP constant is the same hardcoded Muse venv path). No public repository, package address or version found. MUST NOT be listed as a prerequisite.
+          permissions: None from the executor side.
+          verify: doctor:skill_prerequisites — same treatment as skill-autolearn-pro: presence reported, absence not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] examiner-independent (external_service, not-installable): Independent examiner (human or independent model) — Independent verification of learning claims; required before any publish above CANDIDATE. Absent by design on every host measured.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras examiner:independent = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap. Connecting an examiner is a user/driver decision with its own authorization.
+  [BY-DESIGN] audio-transcription (external_service, not-installable): Audio transcription / ASR (e.g. local Whisper) — None wired in. Audio is ffprobe metadata + energy contour only; speech is never transcribed and music is never listened to.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras audio:transcription = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [UNKNOWN] billing-live (host_native, not-installable): Live billing API — None connected. Cost is recorded as steps/wall-time; USD is always UNKNOWN.
+          source: None visible to the executor.
+          permissions: None.
+          verify: hostcap extras billing:live = UNKNOWN by design; doctor repeats it verbatim and never invents a USD figure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] long-run-single-session (host_native, not-installable): Uninterrupted 10h single session — Explicitly NOT available. Long runs are slice + checkpoint + resume only.
+          source: Host runtime.
+          permissions: None.
+          verify: hostcap extras long_run:single_session_10h = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap.
+Install plan (only these will be installed, user-local only): yt-dlp
+Missing but NEVER auto-installed (manual steps for the host owner): dispatch-tooling, skill-autolearn-pro, skill-youtube-transcript
+Boundaries: this consent never authorises paid services, system-level changes, extra permissions, or private-data transfer. Paid / system-level components never appear in the installable list.
+是否安装以上缺失的依赖？请回答 是 或 否： Initialized (decision=yes). Installed and verified: yt-dlp.
+{
+  "initialized": true,
+  "decision": "yes",
+  "decided_at": "2026-12-08T11:21:01+00:00",
+  "installed": [
+    "yt-dlp"
+  ],
+  "declined": [],
+  "failed_attempts": [],
+  "executor_version": "1.1.0-r10",
+  "workspace": "/tmp/autolearn-minimal-77HJOK/minimal-home-2/workspace/autolearn"
+}
+[exit=0]
+
+===== 10a. import-pack (fresh home) =====
+$ python3 bin/autolearn.py import-pack --pack /home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip --domain minimal-demo-imported
+{
+  "ok": true,
+  "package": "/home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip",
+  "target_domain": "minimal-demo-imported",
+  "source_domain": "jrpg-orchestration",
+  "source_revision": 9,
+  "format_version": 1,
+  "package_kind": "full",
+  "imported": [
+    "k-min-violin-range",
+    "k-min-cello-range",
+    "k-min-c-major",
+    "k-min-violin-range::fact-check",
+    "k-min-cello-range::fact-check",
+    "k-min-c-major::chord-spelling"
+  ],
+  "skipped_already_present": [],
+  "conflicts_target_kept": [],
+  "revocations_applied": [],
+  "downgraded": [],
+  "seeds_installed": [
+    "seed-minimal-ranges"
+  ],
+  "seeds_already_present": [],
+  "seed_conflicts": [],
+  "passed_tests_installed": [
+    "practice:k-min-c-major",
+    "practice:k-min-cello-range",
+    "practice:k-min-violin-range"
+  ],
+  "target_revision": 1,
+  "target_unit_count": 6
+}
+[exit=0]
+
+===== 10b. knowledge (imported domain) =====
+$ python3 bin/autolearn.py knowledge --domain minimal-demo-imported
+{
+  "domain": "minimal-demo-imported",
+  "count": 6,
+  "units": [
+    {
+      "applicability": "",
+      "claim": "The violin sounds from G3 to A7.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:24+00:00",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-violin-range",
+      "locator": "section.txt line 3",
+      "mechanism": "standard orchestral string range, sounding pitch",
+      "prerequisites": [],
+      "revision": 1,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-violin-range"
+      ],
+      "tests": [
+        {
+          "actual": "The violin sounds from G3 to A7.",
+          "expected": [
+            "g3",
+            "a7"
+          ],
+          "input": {
+            "question": "What is the violin's range?"
+          },
+          "knowledge_id": "k-min-violin-range"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:37+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE"
+    },
+    {
+      "applicability": "",
+      "claim": "The cello sounds from C2 to A5.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:26+00:00",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-cello-range",
+      "locator": "section.txt line 4",
+      "mechanism": "standard orchestral string range, sounding pitch",
+      "prerequisites": [],
+      "revision": 2,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-cello-range"
+      ],
+      "tests": [
+        {
+          "actual": "The cello sounds from C2 to A5.",
+          "expected": [
+            "c2",
+            "a5"
+          ],
+          "input": {
+            "question": "What is the cello's range?"
+          },
+          "knowledge_id": "k-min-cello-range"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:38+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE"
+    },
+    {
+      "applicability": "",
+      "claim": "The C major triad is spelled C, E, G.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:27+00:00",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-c-major",
+      "locator": "section.txt line 5",
+      "mechanism": "root position triad built from root, major third, perfect fifth",
+      "prerequisites": [],
+      "revision": 3,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "test_ids": [
+        "practice:k-min-c-major"
+      ],
+      "tests": [
+        {
+          "actual": [
+            0,
+            4,
+            7
+          ],
+          "expected": [
+            0,
+            4,
+            7
+          ],
+          "input": {
+            "quality": "maj",
+            "root": "C"
+          },
+          "knowledge_id": "k-min-c-major"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:40+00:00",
+      "validation_status": "TESTED",
+      "zone": "CANDIDATE"
+    },
+    {
+      "applicability": "What is the violin's range?",
+      "claim": "The violin sounds from G3 to A7.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:37+00:00",
+      "derived_from": "k-min-violin-range",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-violin-range::fact-check",
+      "locator": "section.txt line 3",
+      "mechanism": "keyword check against seed-derived expected facts",
+      "prerequisites": [],
+      "revision": 4,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "fact_check",
+      "test_ids": [
+        "practice:k-min-violin-range"
+      ],
+      "tests": [
+        {
+          "actual": "The violin sounds from G3 to A7.",
+          "expected": [
+            "g3",
+            "a7"
+          ],
+          "input": {
+            "question": "What is the violin's range?"
+          },
+          "knowledge_id": "k-min-violin-range::fact-check"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:37+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "zone": "VALIDATED"
+    },
+    {
+      "applicability": "What is the cello's range?",
+      "claim": "The cello sounds from C2 to A5.",
+      "claim_type": "FACT",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:38+00:00",
+      "derived_from": "k-min-cello-range",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "seed-minimal-ranges"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-cello-range::fact-check",
+      "locator": "section.txt line 4",
+      "mechanism": "keyword check against seed-derived expected facts",
+      "prerequisites": [],
+      "revision": 6,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "fact_check",
+      "test_ids": [
+        "practice:k-min-cello-range"
+      ],
+      "tests": [
+        {
+          "actual": "The cello sounds from C2 to A5.",
+          "expected": [
+            "c2",
+            "a5"
+          ],
+          "input": {
+            "question": "What is the cello's range?"
+          },
+          "knowledge_id": "k-min-cello-range::fact-check"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:38+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "zone": "VALIDATED"
+    },
+    {
+      "applicability": "diatonic harmony, equal temperament",
+      "claim": "The C major triad is spelled C, E, G.",
+      "claim_type": "THEORY",
+      "conflicts": [],
+      "counterexamples": [],
+      "created_at": "2026-12-08T11:19:40+00:00",
+      "derived_from": "k-min-c-major",
+      "domain_id": "minimal-demo-imported",
+      "epistemic_status": "SUPPORTED",
+      "evidence_ids": [
+        "practice:k-min-c-major"
+      ],
+      "imported_at": "2026-12-08T11:21:03+00:00",
+      "imported_from": "jrpg-orchestration@9 via minimal-demo.kpack.zip",
+      "knowledge_id": "k-min-c-major::chord-spelling",
+      "locator": "section.txt line 5",
+      "mechanism": "pitch-class set match against chord formula",
+      "prerequisites": [],
+      "revision": 8,
+      "source_lineage": [
+        "seed-minimal-ranges"
+      ],
+      "source_step": "chord_spelling",
+      "test_ids": [
+        "practice:k-min-c-major"
+      ],
+      "tests": [
+        {
+          "actual": [
+            0,
+            4,
+            7
+          ],
+          "expected": [
+            0,
+            4,
+            7
+          ],
+          "input": {
+            "quality": "maj",
+            "root": "C"
+          },
+          "knowledge_id": "k-min-c-major::chord-spelling"
+        }
+      ],
+      "updated_at": "2026-12-08T11:19:40+00:00",
+      "validation_status": "TESTED",
+      "verification_kind": "THEORY",
+      "zone": "VALIDATED"
+    }
+  ]
+}
+[exit=0]
+
+===== 10c. audit (imported domain) =====
+$ python3 bin/autolearn.py audit --domain minimal-demo-imported
+{
+  "domain": "minimal-demo-imported",
+  "audited_at": "2026-12-08T11:21:05+00:00",
+  "units": [
+    {
+      "knowledge_id": "k-min-violin-range",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-violin-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-cello-range",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-cello-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-c-major",
+      "zone": "CANDIDATE",
+      "verification_kind": "UNKNOWN",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-c-major attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-violin-range::fact-check",
+      "zone": "VALIDATED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-violin-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-cello-range::fact-check",
+      "zone": "VALIDATED",
+      "verification_kind": "SCORE_EXAMPLE",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-cello-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-c-major::chord-spelling",
+      "zone": "VALIDATED",
+      "verification_kind": "THEORY",
+      "evidence_ok": true,
+      "test_ok": true,
+      "issues": [],
+      "warnings": [
+        "test practice:k-min-c-major attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host",
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here"
+      ]
+    }
+  ],
+  "problems": [],
+  "warnings": [
+    {
+      "knowledge_id": "k-min-violin-range",
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-violin-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-cello-range",
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-cello-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-c-major",
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-c-major attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-violin-range::fact-check",
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-violin-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-cello-range::fact-check",
+      "warnings": [
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here",
+        "test practice:k-min-cello-range attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host"
+      ]
+    },
+    {
+      "knowledge_id": "k-min-c-major::chord-spelling",
+      "warnings": [
+        "test practice:k-min-c-major attested by imported package jrpg-orchestration@9 via minimal-demo.kpack.zip; passed step not re-run on this host",
+        "seed seed-minimal-ranges record imported from package jrpg-orchestration@9 via minimal-demo.kpack.zip; source is local-only on the exporting host, re-fetch not possible here"
+      ]
+    }
+  ],
+  "quarantined": [],
+  "revoked": [],
+  "summary": {
+    "total": 6,
+    "validated": 3,
+    "quarantined": 0,
+    "revoked": 0,
+    "with_problems": 0,
+    "with_warnings": 6,
+    "auditory_claims": 0,
+    "imported_passed_tests": 3,
+    "imported_seeds": 1,
+    "imported_nonrecheckable_seeds": 1
+  }
+}
+[exit=0]
+
+===== 10d. retest-pack =====
+$ python3 bin/autolearn.py retest-pack --pack /home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip --domain minimal-demo-imported
+{
+  "ok": true,
+  "pack": "/home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip",
+  "domain": "minimal-demo-imported",
+  "source_domain": "jrpg-orchestration",
+  "model_before": "UNKNOWN (driver did not declare)",
+  "model_after": "UNKNOWN (driver did not declare)",
+  "import": {
+    "imported": 0,
+    "skipped": 0,
+    "conflicts": 6,
+    "revocations_applied": []
+  },
+  "package_integrity": {
+    "kind": "tag_remeasurement",
+    "note": "Deterministic re-measurement of the STORED package under a new model label. It proves the package survived the move; it does NOT measure the new model's fresh answers — see fresh_model_capability.",
+    "blind_bank": {
+      "status": "checked",
+      "reason": null,
+      "perfect_total": 100.0,
+      "wrong_total": 0.0,
+      "n_items": 15
+    },
+    "unit_preservation": {
+      "package_units": 6,
+      "target_units": 6,
+      "target_validated": 3,
+      "preserved": true
+    },
+    "test_rederivation": {
+      "validated_checked": 3,
+      "rederived_ok": 3,
+      "failed": []
+    },
+    "audit_summary": {
+      "total": 6,
+      "validated": 3,
+      "quarantined": 0,
+      "revoked": 0,
+      "with_problems": 0,
+      "with_warnings": 6,
+      "auditory_claims": 0,
+      "imported_passed_tests": 3,
+      "imported_seeds": 1,
+      "imported_nonrecheckable_seeds": 1
+    },
+    "preserved": true
+  },
+  "fresh_model_capability": {
+    "kind": "fresh_answers",
+    "set_id": "kirby-holdout-001",
+    "domain": "jrpg-orchestration",
+    "model_after": "UNKNOWN (driver did not declare)",
+    "model_before": "UNKNOWN (driver did not declare)",
+    "status": "not_measured",
+    "reason": "no fresh answers supplied: the new model never answered the bank in this run. Pass --fresh-answers <grade-live answers file for --set-id> to measure fresh-model capability; a 0.0 tag delta in package_integrity is NOT a fresh-model result.",
+    "fresh_average": null,
+    "delta": null
+  },
+  "blind_bank": {
+    "status": "checked",
+    "reason": null,
+    "perfect_total": 100.0,
+    "wrong_total": 0.0,
+    "n_items": 15
+  },
+  "unit_preservation": {
+    "package_units": 6,
+    "target_units": 6,
+    "target_validated": 3,
+    "preserved": true
+  },
+  "test_rederivation": {
+    "validated_checked": 3,
+    "rederived_ok": 3,
+    "failed": []
+  },
+  "audit_summary": {
+    "total": 6,
+    "validated": 3,
+    "quarantined": 0,
+    "revoked": 0,
+    "with_problems": 0,
+    "with_warnings": 6,
+    "auditory_claims": 0,
+    "imported_passed_tests": 3,
+    "imported_seeds": 1,
+    "imported_nonrecheckable_seeds": 1
+  },
+  "score_delta_model_change": 0.0,
+  "score_delta_fresh_model": null,
+  "delta_basis": "score_delta_model_change is the TAG re-measurement delta (section package_integrity): blind-bank grades and test re-derivation are deterministic functions of the package + standard tables + adapter tables, so the same package scores identically under both labels. The fresh-model delta is score_delta_fresh_model (section fresh_model_capability) and is null unless fresh answers were supplied.",
+  "retested_at": "2026-12-08T11:21:09+00:00"
+}
+[exit=0]
+
+===== 11. negative test: tampered pack =====
+tampered pack written: /tmp/autolearn-minimal-77HJOK/minimal-home-2/workspace/autolearn/tampered.kpack.zip
+
+===== 11b. import-pack (tampered — must fail with an integrity error) =====
+$ python3 bin/autolearn.py import-pack --pack /tmp/autolearn-minimal-77HJOK/minimal-home-2/workspace/autolearn/tampered.kpack.zip --domain minimal-demo-tampered
+{"ok": false, "error": "integrity failure: knowledge.jsonl hash mismatch (package tampered or corrupted); refusing import"}
+[exit=2 — non-zero is the EXPECTED outcome here: the tampered pack is refused]
+
+===== 12a. probe --workspace (fresh dir, real HOME) =====
+$ python3 /home/hatch/workspace/autolearn/bin/autolearn.py --workspace /tmp/autolearn-minimal-77HJOK/ws-isolation-check probe
+{
+  "probe_at": "2026-12-08T11:21:19+00:00",
+  "executor_version": "1.1.0-r10",
+  "ok": 12,
+  "unknown": 2,
+  "failed_or_absent": 5,
+  "checks": {
+    "python": {
+      "ok": true,
+      "detail": "3.12.3"
+    },
+    "workspace_writable": {
+      "ok": true,
+      "detail": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check"
+    },
+    "tool:ffmpeg": {
+      "ok": true,
+      "detail": "/usr/bin/ffmpeg"
+    },
+    "tool:ffprobe": {
+      "ok": true,
+      "detail": "/usr/bin/ffprobe"
+    },
+    "tool:pdftotext": {
+      "ok": true,
+      "detail": "/usr/bin/pdftotext"
+    },
+    "tool:curl": {
+      "ok": true,
+      "detail": "/usr/bin/curl"
+    },
+    "tool:yt-dlp": {
+      "ok": true,
+      "detail": "/home/hatch/workspace/tools/yt-venv/bin/yt-dlp"
+    },
+    "lib:yaml": {
+      "ok": true,
+      "detail": "6.0.1"
+    },
+    "lib:requests": {
+      "ok": true,
+      "detail": "2.31.0"
+    },
+    "lib:pypdf": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "lib:fitz": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "network:public-fetch": {
+      "ok": true,
+      "detail": "HTTP 200 example.com"
+    },
+    "scheduler:cron": {
+      "ok": null,
+      "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+    },
+    "billing:live": {
+      "ok": null,
+      "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+    },
+    "examiner:independent": {
+      "ok": false,
+      "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+    },
+    "audio:transcription": {
+      "ok": false,
+      "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+    },
+    "long_run:single_session_10h": {
+      "ok": false,
+      "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+    },
+    "immunity:executor_version": {
+      "ok": true,
+      "detail": "1.1.0-r10"
+    },
+    "immunity:claim_types": {
+      "ok": true,
+      "detail": "FACT/THEORY/METHOD/AUDITORY admission enforced by `promote`; see `standards`"
+    }
+  },
+  "host_capabilities": {
+    "probed_at": "2026-12-08T11:21:19+00:00",
+    "host_mode": "multi-agent-slice",
+    "degraded": [
+      "long_run:single_session_10h",
+      "examiner:independent",
+      "audio:transcription",
+      "billing:live",
+      "scheduler:cron"
+    ],
+    "tiers": {
+      "conversation": {
+        "available": true,
+        "detail": "executor process running (pid 2746392), workspace writable: True",
+        "evidence": {
+          "pid": 2746392,
+          "workspace": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check"
+        }
+      },
+      "web_search": {
+        "available": true,
+        "detail": "live no-key search returned 1 hit(s) via wikipedia-api",
+        "evidence": {
+          "provider": "wikipedia-api",
+          "url": "https://en.wikipedia.org/wiki/Example"
+        }
+      },
+      "code_execution": {
+        "available": true,
+        "detail": "subprocess python3 -c 'print(2+2)' -> '4' (rc=0)",
+        "evidence": {
+          "returncode": 0,
+          "stdout": "4"
+        }
+      },
+      "persistent_run": {
+        "available": true,
+        "detail": "checkpoint write + readback verify ok (slice+checkpoint persistence); single 10h session NOT available on this host",
+        "evidence": {
+          "checkpoint": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check/runs/_hostcap-probe/checkpoint.json",
+          "readback_ok": true,
+          "single_session_10h": false
+        }
+      },
+      "multi_agent": {
+        "available": true,
+        "detail": "dispatch tooling responsive: devin-cli (--help rc=0); codex (--version rc=0 (codex-cli 0.167.0)); no live dispatch performed (would create cost/side effects)",
+        "evidence": {
+          "entry_points": [
+            {
+              "tool": "devin-cli",
+              "entry": "/home/hatch/workspace/devin-cli/bin/dispatch_devin.py",
+              "check": "--help rc=0"
+            },
+            {
+              "tool": "codex",
+              "entry": "/home/hatch/codex-latest/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+              "check": "--version rc=0 (codex-cli 0.167.0)"
+            }
+          ],
+          "live_dispatch_performed": false
+        }
+      }
+    },
+    "extras": {
+      "long_run:single_session_10h": {
+        "available": false,
+        "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+      },
+      "examiner:independent": {
+        "available": false,
+        "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+      },
+      "audio:transcription": {
+        "available": false,
+        "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+      },
+      "billing:live": {
+        "available": null,
+        "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+      },
+      "scheduler:cron": {
+        "available": null,
+        "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+      }
+    }
+  },
+  "host_mode": "multi-agent-slice",
+  "degraded": [
+    "long_run:single_session_10h",
+    "examiner:independent",
+    "audio:transcription",
+    "billing:live",
+    "scheduler:cron"
+  ]
+}
+[exit=0]
+
+===== 12a0. first-run --workspace MH3 (piped 是) =====
+$ printf '是\n' | python3 /home/hatch/workspace/autolearn/bin/autolearn.py --workspace /tmp/autolearn-minimal-77HJOK/ws-isolation-check first-run
+AutoLearn Pro first-run gate
+workspace: /tmp/autolearn-minimal-77HJOK/ws-isolation-check
+host_mode: multi-agent-slice; degraded: ['long_run:single_session_10h', 'examiner:independent', 'audio:transcription', 'billing:live', 'scheduler:cron']
+manifest: /tmp/autolearn-minimal-77HJOK/ws-isolation-check/dependencies.json (24 dependencies)
+Dependencies (status measured by real functional probes):
+  [OK     ] python (required, not-installable): CPython — Runs the executor (bin/autolearn.py), all core modules, adapters and graders.
+          source: https://www.python.org/ (system package python3 on Debian/Ubuntu)
+          permissions: Execute python3; write inside the workspace directory only.
+          verify: doctor:python_version (subprocess runs python -c 'print(2+2)' and checks output '4')
+          install (manual only, never automatic): System package manager (e.g. apt install python3). Bootstrap never installs it automatically; it reports the measured version and refuses to continue below 3.10.
+  [OK     ] python-stdlib-posix (required, not-installable): Python standard library incl. fcntl (POSIX) — File locking (fcntl), atomic replace (os.replace), zipfile kpack I/O, subprocess, hashlib. fcntl is Unix-only: Windows is unverified.
+          source: Bundled with CPython (POSIX hosts only)
+          permissions: None beyond the workspace.
+          verify: doctor:fcntl_import (import fcntl in a subprocess) + persistence probe (atomic_write round-trip with hash readback)
+          install (manual only, never automatic): None (stdlib). No install step exists.
+  [OK     ] requests (required, installable): requests (Python package) — All live HTTP: no-key web search (Bing/Wikipedia/DDG), page fetch, web-kind ingest, probe public-fetch.
+          source: PyPI https://pypi.org/project/requests/
+          permissions: Outbound HTTPS to public hosts (bing.com, wikipedia.org, duckduckgo.com, example.com, arbitrary https URLs named in contracts/seeds). No credentials sent.
+          verify: doctor:requests_fetch (real GET https://example.com, expects HTTP 200 and 'Example Domain' in body) + doctor:web_search (real live search returning >=1 hit)
+  [OK     ] workspace-writable (required, not-installable): Writable workspace directory (AUTOLEARN_BASE) — All state lives here: runs/, domains/, contracts/, seeds/, holdout/, logs/. Atomic writes and checkpoint persistence require a writable directory.
+          source: Host filesystem. Default ~/workspace/autolearn; overridable by --workspace / AUTOLEARN_BASE / AUTOLEARN_WORKSPACE (R8-A).
+          permissions: Read/write inside the workspace only. Bootstrap/Doctor never write outside the workspace except the yt-dlp venv (see yt-dlp entry).
+          verify: doctor:persistence (atomic_write + load_json + sha256 readback in runs/_doctor-probe, cleaned up afterwards) + hostcap conversation tier
+          install (manual only, never automatic): mkdir -p by Bootstrap (workspace skeleton). No other install step.
+  [UNKNOWN] network-public-web (external_service, not-installable): Public web search endpoints (Bing HTML, Wikipedia API, DuckDuckGo HTML) — External research (research steps) and the hostcap web_search tier. No API key.
+          source: https://www.bing.com/search, https://en.wikipedia.org/w/api.php, https://html.duckduckgo.com/html/
+          permissions: Outbound HTTPS GET, no credentials, no private data sent (queries are the learning topic only).
+          verify: doctor:web_search (live query 'violin range', expects >=1 hit with http URL) + hostcap web_search tier
+          install (manual only, never automatic): None. Not installable; availability is measured, not assumed.
+  [UNKNOWN] network-example-fetch (external_service, not-installable): Public fetch target example.com (connectivity probe only) — Probe-only connectivity check. Not used by any learning step.
+          source: https://example.com
+          permissions: One outbound HTTPS GET, no data sent.
+          verify: doctor:requests_fetch (same call)
+          install (manual only, never automatic): None.
+  [UNKNOWN] network-youtube (external_service, not-installable): YouTube (yt-dlp subtitle + media endpoints) — Video-kind ingest: subtitle tracks (TRANSCRIPT_ONLY) and optional 360p download for frames/audio-sample.
+          source: https://www.youtube.com/ (via yt-dlp, no key)
+          permissions: Outbound HTTPS to youtube.com / googlevideo.com via yt-dlp. No login, no credentials.
+          verify: doctor:video_subtitles (real yt-dlp --skip-download --write-auto-subs on a known video id, expects >=1 .vtt with >=1 cue)
+          install (manual only, never automatic): None. Reached through the yt-dlp tool (see yt-dlp entry).
+  [NOT-PROBED] network-pypi (external_service, not-installable): PyPI (pip install source) — Bootstrap install source for yt-dlp / requests / PyYAML only. Used only when the user passes --allow-install.
+          source: https://pypi.org/
+          permissions: Outbound HTTPS to pypi.org + files.pythonhosted.org, only during an explicitly authorized install step. No private data transmitted.
+          verify: doctor does not probe PyPI (no install happens during a check). Bootstrap logs the pip command and its exit code when --allow-install is used.
+          install (manual only, never automatic): None (it IS the install source).
+  [OK     ] yt-dlp (optional, installable): yt-dlp — Video-kind ingest only: subtitle fetch and optional 360p download. Every other kind (local/paper/web/audio) works without it.
+          source: PyPI https://pypi.org/project/yt-dlp/ (measured 2026.10.26 in the Muse venv)
+          permissions: Execute the venv binary; outbound HTTPS to YouTube (see network-youtube). No credentials.
+          verify: doctor:video_subtitles (real subtitle fetch) + doctor:yt_dlp_location (reports which binary ingest will actually use)
+  [OK     ] poppler-pdftotext-pdfinfo (optional, not-installable): poppler-utils (pdftotext + pdfinfo) — Paper-kind ingest only: PDF -> text (FULL_TEXT_NO_FIGURES). Figures are never OCRed; that limit is recorded in the seed record.
+          source: System package poppler-utils (Debian/Ubuntu apt; macOS: brew install poppler)
+          permissions: Execute pdftotext/pdfinfo on local PDF files. No network.
+          verify: doctor:paper_parse (generates a minimal one-page PDF containing 'Hello Probe', runs pdftotext -layout, expects the text back; runs pdfinfo, expects 'Pages:')
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap NEVER runs apt automatically (global environment change); it prints the exact command and marks the dep missing until installed.
+  [OK     ] ffmpeg-ffprobe (optional, not-installable): ffmpeg + ffprobe — Multimodal video/audio only: ffprobe reads stream metadata and duration; ffmpeg extracts scene-change frames, a 30s 16kHz mono audio sample and the RMS energy contour. Learning, text ingest and kpack work without them.
+          source: System package ffmpeg (Debian/Ubuntu apt; static builds from https://ffmpeg.org/)
+          permissions: Execute ffmpeg/ffprobe on local media files. No network.
+          verify: doctor:media_probe (ffmpeg generates a 1s 440Hz sine WAV via lavfi, ffprobe -print_format json reads it back, expects JSON with duration ~= 1.0)
+          install (manual only, never automatic): System package manager, manually by the host owner. Bootstrap never runs apt automatically; it prints the command.
+  [OK     ] curl (optional, not-installable): curl — Probe-only presence check. No learning, ingest or research code path invokes curl.
+          source: System package curl
+          permissions: None (not invoked).
+          verify: doctor:tool_presence (shutil.which only — honestly labelled presence-only; this is the one probe that is NOT functional, because the tool is never executed by the product)
+          install (manual only, never automatic): System package manager, manually. Bootstrap does not install it.
+  [OK     ] pyyaml (optional, installable): PyYAML — Probe-only presence check. No learning, ingest, contract or kpack code path imports yaml (contracts and knowledge are JSON).
+          source: PyPI https://pypi.org/project/PyYAML/
+          permissions: None.
+          verify: doctor:yaml_parse (real yaml.safe_load of 'a: 1' expecting {'a': 1} — a real parse, not an import check)
+  [OK     ] numpy (optional, installable): numpy — Energy-contour computation only (RMS over the 30s audio sample in multimodal video ingest). The contour is energy only, never transcription.
+          source: PyPI https://pypi.org/project/numpy/
+          permissions: None (pure computation on local audio).
+          verify: doctor:numpy_compute (real numpy mean/sqrt over a synthetic int16 array, expects a finite RMS value)
+  [UNKNOWN] pypdf-or-fitz (optional, not-installable): pypdf / PyMuPDF (fitz) — None today. Probed for presence only; paper parsing uses pdftotext. Listed so a future wiring has a named slot, and so their absence is not misread as a defect.
+          source: PyPI (pypdf / PyMuPDF)
+          permissions: None.
+          verify: doctor reports presence only, labelled as such; absence is expected and is not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap (nothing uses them).
+  [UNKNOWN] cron-scheduler (host_native, not-installable): Scheduler / cron (Muse runtime cron.add) — Slice + checkpoint resume across processes (run-loop segments). The executor never creates cron jobs itself.
+          source: Muse runtime (cron.add) on the Muse host; any equivalent scheduler (system cron, systemd timer) on a generic host.
+          permissions: None from the executor side.
+          verify: hostcap extras scheduler:cron is UNKNOWN by design ('UNKNOWN from executor'); doctor repeats that verdict verbatim and never claims a scheduler exists.
+          install (manual only, never automatic): None from Bootstrap. Scheduling is a driver/host action, not an executor install step.
+  [OK     ] model-driver (host_native, not-installable): Model driver (the agent that proposes/decides — Muse, or a dispatched model) — All judgement in the loop: decision proposals (core/decision.py model-driven mode), grading, fact-check authorship. The executor itself only runs deterministic local-table checks (core/model_adapter.py) and never calls a model API.
+          source: Driver-side. On the Muse host: Muse + dispatched executors (Devin CLI / Codex / Claude Code via xKiro / DeepSeek). No model endpoint is bundled with the release.
+          permissions: Driver-side credentials and spend are outside the executor; the executor sends no credentials anywhere.
+          verify: doctor:local_table (real model_adapter call on a known in-table question, expects a correct answer; and an out-of-table question, expects 'unsupported') + hostcap multi_agent tier (dispatch tooling responds to --help/--version; NO live dispatch is performed)
+          install (manual only, never automatic): None from Bootstrap. Model access is the host's business and may involve paid services — Bootstrap never configures or pays for one.
+  [OK     ] dispatch-tooling (optional, not-installable): Multi-agent dispatch tooling (Devin CLI, Codex) — hostcap multi_agent tier only: whether dispatch entry points respond. No learning step dispatches; dispatch is the driver Muse's action.
+          source: Muse host paths ONLY: ~/workspace/devin-cli/bin/dispatch_devin.py and ~/codex-latest/.../bin/codex (hardcoded in hostcap.py:122,133). Not part of the release; not installed by Bootstrap.
+          permissions: Read-only --help / --version probes by hostcap; no dispatch, no cost, no side effects.
+          verify: hostcap _check_multi_agent (entry point exists + --help/--version rc=0). Doctor surfaces the tier verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap. On a generic host this tier is expected to be absent and the host_mode degrades to persistent-slice (measured in R8 clean-home: 11/2/6).
+  [OK     ] skill-autolearn-pro (optional, not-installable): Skill: autolearn-pro (Muse-side driver skill) — Driver-side operating playbook (intent parsing, contract authoring, run supervision). The executor (bin/autolearn.py + core/) runs standalone without it; the skill never executes code.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/autolearn-pro/ (SKILL.md + references/ + skill.yaml, name autolearn-pro, no version field, no public repository or package address found). MUST NOT be listed as a prerequisite for installing or running the executor.
+          permissions: None (documentation).
+          verify: doctor:skill_prerequisites — reports presence of the local skill path WITHOUT failing when absent, and states explicitly that absence is not a blocker. No functional probe exists because a skill file is not executable code.
+          install (manual only, never automatic): Not installed by Bootstrap. Copying a Muse-side skill into a generic host is out of scope; the release's own SKILL.md (release/SKILL.md) is the shipped playbook.
+  [OK     ] skill-youtube-transcript (optional, not-installable): Skill: youtube-transcript (yt_fetch.py helper) — Standalone YouTube search + cleaned-subtitle fetching for human research. NOT used by the executor: the helper path is assigned at bin/autolearn.py:510 and never called; ingest calls yt-dlp directly.
+          source: UNVERIFIED as a distributable: local only at ~/workspace/custom-skills/youtube-transcript/scripts/yt_fetch.py (its own YTDLP constant is the same hardcoded Muse venv path). No public repository, package address or version found. MUST NOT be listed as a prerequisite.
+          permissions: None from the executor side.
+          verify: doctor:skill_prerequisites — same treatment as skill-autolearn-pro: presence reported, absence not a failure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] examiner-independent (external_service, not-installable): Independent examiner (human or independent model) — Independent verification of learning claims; required before any publish above CANDIDATE. Absent by design on every host measured.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras examiner:independent = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap. Connecting an examiner is a user/driver decision with its own authorization.
+  [BY-DESIGN] audio-transcription (external_service, not-installable): Audio transcription / ASR (e.g. local Whisper) — None wired in. Audio is ffprobe metadata + energy contour only; speech is never transcribed and music is never listened to.
+          source: None connected.
+          permissions: None.
+          verify: hostcap extras audio:transcription = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [UNKNOWN] billing-live (host_native, not-installable): Live billing API — None connected. Cost is recorded as steps/wall-time; USD is always UNKNOWN.
+          source: None visible to the executor.
+          permissions: None.
+          verify: hostcap extras billing:live = UNKNOWN by design; doctor repeats it verbatim and never invents a USD figure.
+          install (manual only, never automatic): Not installed by Bootstrap.
+  [BY-DESIGN] long-run-single-session (host_native, not-installable): Uninterrupted 10h single session — Explicitly NOT available. Long runs are slice + checkpoint + resume only.
+          source: Host runtime.
+          permissions: None.
+          verify: hostcap extras long_run:single_session_10h = False by design; doctor repeats it verbatim.
+          install (manual only, never automatic): Not installable by Bootstrap.
+Install plan: nothing missing that can be auto-installed.
+Boundaries: this consent never authorises paid services, system-level changes, extra permissions, or private-data transfer. Paid / system-level components never appear in the installable list.
+是否安装以上缺失的依赖？请回答 是 或 否： Initialized (decision=yes). Installed and verified: nothing (already present).
+{
+  "initialized": true,
+  "decision": "yes",
+  "decided_at": "2026-12-08T11:21:35+00:00",
+  "installed": [],
+  "declined": [],
+  "failed_attempts": [],
+  "executor_version": "1.1.0-r10",
+  "workspace": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check"
+}
+[exit=0]
+
+===== 12b. ingest --workspace (must land in MH3, not the real tree) =====
+$ python3 /home/hatch/workspace/autolearn/bin/autolearn.py --workspace /tmp/autolearn-minimal-77HJOK/ws-isolation-check ingest --seed-id ws-check-seed --kind local --source /home/hatch/workspace/autolearn/release/examples/minimal-run/seed-source.txt
+{
+  "seed_id": "ws-check-seed",
+  "kind": "local",
+  "source": "/home/hatch/workspace/autolearn/release/examples/minimal-run/seed-source.txt",
+  "access_date": "2026-12-08T11:21:36+00:00",
+  "observed_modalities": [
+    "text"
+  ],
+  "missing_modalities": [],
+  "coverage": "FULL_TEXT",
+  "extracted_claim_ids": [
+    "ws-check-seed-c1",
+    "ws-check-seed-c2"
+  ],
+  "license_or_access": "recorded as given; no paywall bypass attempted",
+  "content_hash": "2439dd3c588d3e2c4c0bbcc00d6f7a6984f883deb432a7a1e2a0c4596445a222",
+  "extracted_claims": [
+    "String ranges and a triad spelling (minimal-demo seed).",
+    "Written for the AutoLearn Pro minimal example, 2026-12-08; public domain."
+  ],
+  "duration_s": 0.0
+}
+[exit=0]
+12c. assert the seed landed in the --workspace dir:
+extracted.txt
+seed.json
+12d. assert the real tree has no ws-check-seed:
+(none — good)
+12e. AUTOLEARN_BASE env var (same effect, import-time):
+{
+  "probe_at": "2026-12-08T11:21:44+00:00",
+  "executor_version": "1.1.0-r10",
+  "ok": 12,
+  "unknown": 2,
+  "failed_or_absent": 5,
+  "checks": {
+    "python": {
+      "ok": true,
+      "detail": "3.12.3"
+    },
+    "workspace_writable": {
+      "ok": true,
+      "detail": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check"
+    },
+    "tool:ffmpeg": {
+      "ok": true,
+      "detail": "/usr/bin/ffmpeg"
+    },
+    "tool:ffprobe": {
+      "ok": true,
+      "detail": "/usr/bin/ffprobe"
+    },
+    "tool:pdftotext": {
+      "ok": true,
+      "detail": "/usr/bin/pdftotext"
+    },
+    "tool:curl": {
+      "ok": true,
+      "detail": "/usr/bin/curl"
+    },
+    "tool:yt-dlp": {
+      "ok": true,
+      "detail": "/home/hatch/workspace/tools/yt-venv/bin/yt-dlp"
+    },
+    "lib:yaml": {
+      "ok": true,
+      "detail": "6.0.1"
+    },
+    "lib:requests": {
+      "ok": true,
+      "detail": "2.31.0"
+    },
+    "lib:pypdf": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "lib:fitz": {
+      "ok": false,
+      "detail": "not installed (paper parsing uses pdftotext)"
+    },
+    "network:public-fetch": {
+      "ok": true,
+      "detail": "HTTP 200 example.com"
+    },
+    "scheduler:cron": {
+      "ok": null,
+      "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+    },
+    "billing:live": {
+      "ok": null,
+      "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+    },
+    "examiner:independent": {
+      "ok": false,
+      "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+    },
+    "audio:transcription": {
+      "ok": false,
+      "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+    },
+    "long_run:single_session_10h": {
+      "ok": false,
+      "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+    },
+    "immunity:executor_version": {
+      "ok": true,
+      "detail": "1.1.0-r10"
+    },
+    "immunity:claim_types": {
+      "ok": true,
+      "detail": "FACT/THEORY/METHOD/AUDITORY admission enforced by `promote`; see `standards`"
+    }
+  },
+  "host_capabilities": {
+    "probed_at": "2026-12-08T11:21:44+00:00",
+    "host_mode": "multi-agent-slice",
+    "degraded": [
+      "long_run:single_session_10h",
+      "examiner:independent",
+      "audio:transcription",
+      "billing:live",
+      "scheduler:cron"
+    ],
+    "tiers": {
+      "conversation": {
+        "available": true,
+        "detail": "executor process running (pid 2760429), workspace writable: True",
+        "evidence": {
+          "pid": 2760429,
+          "workspace": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check"
+        }
+      },
+      "web_search": {
+        "available": true,
+        "detail": "live no-key search returned 1 hit(s) via wikipedia-api",
+        "evidence": {
+          "provider": "wikipedia-api",
+          "url": "https://en.wikipedia.org/wiki/Example"
+        }
+      },
+      "code_execution": {
+        "available": true,
+        "detail": "subprocess python3 -c 'print(2+2)' -> '4' (rc=0)",
+        "evidence": {
+          "returncode": 0,
+          "stdout": "4"
+        }
+      },
+      "persistent_run": {
+        "available": true,
+        "detail": "checkpoint write + readback verify ok (slice+checkpoint persistence); single 10h session NOT available on this host",
+        "evidence": {
+          "checkpoint": "/tmp/autolearn-minimal-77HJOK/ws-isolation-check/runs/_hostcap-probe/checkpoint.json",
+          "readback_ok": true,
+          "single_session_10h": false
+        }
+      },
+      "multi_agent": {
+        "available": true,
+        "detail": "dispatch tooling responsive: devin-cli (--help rc=0); codex (--version rc=0 (codex-cli 0.167.0)); no live dispatch performed (would create cost/side effects)",
+        "evidence": {
+          "entry_points": [
+            {
+              "tool": "devin-cli",
+              "entry": "/home/hatch/workspace/devin-cli/bin/dispatch_devin.py",
+              "check": "--help rc=0"
+            },
+            {
+              "tool": "codex",
+              "entry": "/home/hatch/codex-latest/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+              "check": "--version rc=0 (codex-cli 0.167.0)"
+            }
+          ],
+          "live_dispatch_performed": false
+        }
+      }
+    },
+    "extras": {
+      "long_run:single_session_10h": {
+        "available": false,
+        "detail": "no uninterrupted 10h session; slice+checkpoint+cron resume only"
+      },
+      "examiner:independent": {
+        "available": false,
+        "detail": "no independent examiner connected; self-eval only, publish capped at CANDIDATE"
+      },
+      "audio:transcription": {
+        "available": false,
+        "detail": "no local Whisper/ASR; ffprobe metadata only, no speech-to-text or listening"
+      },
+      "billing:live": {
+        "available": null,
+        "detail": "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown"
+      },
+      "scheduler:cron": {
+        "available": null,
+        "detail": "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script"
+      }
+    }
+  },
+  "host_mode": "multi-agent-slice",
+  "degraded": [
+    "long_run:single_session_10h",
+    "examiner:independent",
+    "audio:transcription",
+    "billing:live",
+    "scheduler:cron"
+  ]
+}
+    "workspace_writable": {
+
+===== DONE =====
+trace: /home/hatch/workspace/autolearn/release/examples/minimal-run/EXECUTION-TRACE.log
+pack: /home/hatch/workspace/autolearn/release/examples/minimal-run/minimal-demo.kpack.zip

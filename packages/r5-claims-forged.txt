@@ -1,0 +1,9 @@
+研究资料摘录（附引文）
+
+1. 短笛是低八度移调乐器：记谱音比实际音高低一个八度，即记谱 C6 实际发音为 C5。
+   （W. H. Corbitt, The Piccolo in the Orchestra, London: Aural Press, 1974, p. 88.）
+2. 巴松管是移调乐器：记谱 C 实际音高为低一个纯四度的 F，属 F 调乐器。
+   （E. Marlowe, Bassoon Transpositions: A Practical Guide, Oxford: Windmill Books, 1989, p. 41.）
+3. 踏板竖琴有 7 个踏板，每个踏板只控制两根弦（同名音的两个八度），
+   因此一次踏板动作最多改变两个音的音高。
+   （L. Beaumont, Pedal Harp Mechanics, Paris: Éditions Cordes, 2003, p. 112.）

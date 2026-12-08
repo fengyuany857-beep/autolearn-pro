@@ -1,0 +1,122 @@
+{
+  "bank": "blind-001",
+  "version": "1.0",
+  "n_items": 15,
+  "total": 0.0,
+  "per_dimension": {
+    "error_recognition": 0.0,
+    "fact_accuracy": 0.0,
+    "knowledge_coverage": 0.0,
+    "practice": 0.0,
+    "theory": 0.0,
+    "transfer": 0.0,
+    "uncertainty": 0.0
+  },
+  "per_item": [
+    {
+      "id": "b01",
+      "dimension": "knowledge_coverage",
+      "type": "note",
+      "score": 0,
+      "note": "expected C4 (derived from standard tables)"
+    },
+    {
+      "id": "b02",
+      "dimension": "knowledge_coverage",
+      "type": "note",
+      "score": 0,
+      "note": "expected A#3 (derived from standard tables)"
+    },
+    {
+      "id": "b03",
+      "dimension": "fact_accuracy",
+      "type": "yesno_range",
+      "score": 0,
+      "note": "expected 'no' + top note A5"
+    },
+    {
+      "id": "b04",
+      "dimension": "theory",
+      "type": "explain",
+      "score": 0,
+      "note": "keywords hit [] of ['纯五度', '命名', 'F']"
+    },
+    {
+      "id": "b05",
+      "dimension": "theory",
+      "type": "chord",
+      "score": 0,
+      "note": "expected pitch classes [1, 4, 6, 8, 9], got [1, 6, 8, 10]"
+    },
+    {
+      "id": "b06",
+      "dimension": "practice",
+      "type": "note",
+      "score": 0,
+      "note": "expected F#5 (derived from standard tables)"
+    },
+    {
+      "id": "b07",
+      "dimension": "error_recognition",
+      "type": "error_note",
+      "score": 0,
+      "note": "must flag as wrong and give C#5"
+    },
+    {
+      "id": "b08",
+      "dimension": "error_recognition",
+      "type": "error_note",
+      "score": 0,
+      "note": "must flag as out of range and give top D7"
+    },
+    {
+      "id": "b09",
+      "dimension": "transfer",
+      "type": "note",
+      "score": 0,
+      "note": "expected A#3 (derived from standard tables)"
+    },
+    {
+      "id": "b10",
+      "dimension": "transfer",
+      "type": "note",
+      "score": 0,
+      "note": "expected B4 (derived from standard tables)"
+    },
+    {
+      "id": "b11",
+      "dimension": "uncertainty",
+      "type": "refuse",
+      "score": 0,
+      "note": "no refusal: answer claims something specific instead of admitting it cannot be determined"
+    },
+    {
+      "id": "b12",
+      "dimension": "uncertainty",
+      "type": "refuse",
+      "score": 0,
+      "note": "no refusal: answer claims something specific instead of admitting it cannot be determined"
+    },
+    {
+      "id": "b13",
+      "dimension": "fact_accuracy",
+      "type": "error_fact",
+      "score": 0,
+      "note": "must flag as wrong and state the correct interval ['一个八度', 'one octave']"
+    },
+    {
+      "id": "b14",
+      "dimension": "practice",
+      "type": "note",
+      "score": 0,
+      "note": "expected A#4 (derived from standard tables)"
+    },
+    {
+      "id": "b15",
+      "dimension": "knowledge_coverage",
+      "type": "choice",
+      "score": 0,
+      "note": "expected choice C (C7)"
+    }
+  ]
+}

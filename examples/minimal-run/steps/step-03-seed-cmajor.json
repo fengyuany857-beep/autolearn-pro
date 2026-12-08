@@ -1,0 +1,1 @@
+{"claim":"The C major triad is spelled C, E, G.","claim_type":"FACT","counterexamples":[],"evidence_ids":["seed-minimal-ranges"],"kind":"seed_claim","knowledge_id":"k-min-c-major","locator":"section.txt line 5","mechanism":"root position triad built from root, major third, perfect fifth","prerequisites":[],"priority":5,"source_lineage":["seed-minimal-ranges"]}

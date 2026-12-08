@@ -1,0 +1,158 @@
+{
+  "results": [
+    {
+      "file": "blind/practice/task5_correct_dramatic.musicxml",
+      "task": "task5",
+      "variant": "dramatic",
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['timpani', 'trombone']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "tempo",
+          "pass": true,
+          "detail": "tempo 112.0 bpm, expected 100-132"
+        },
+        {
+          "check": "dynamics_floor",
+          "pass": true,
+          "detail": "dynamics >= f present: ['f']"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Trumpet in Bb': 21, 'Trombone': 14, 'Timpani': 32}"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    },
+    {
+      "file": "blind/practice/task5_correct_tender.musicxml",
+      "task": "task5",
+      "variant": "tender",
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['cello', 'flute', 'harp', 'violin']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "tempo",
+          "pass": true,
+          "detail": "tempo 60.0 bpm, expected 52-72"
+        },
+        {
+          "check": "dynamics_ceiling",
+          "pass": true,
+          "detail": "all ≤ mf"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Flute': 21, 'Violin': 21, 'Cello': 14, 'Harp': 64}",
+        "balance proxy: sparsest part has 14 notes vs densest 64 (ratio 0.22); check whether the sparse part is intentionally resting"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    },
+    {
+      "file": "contrast(dramatic vs tender)",
+      "task": "task5",
+      "variant": "contrast",
+      "checks": [
+        {
+          "check": "mood_contrast",
+          "pass": true,
+          "detail": "dramatic instruments ['timpani', 'trombone', 'trumpet_Bb'] tempo 112.0; tender instruments ['cello', 'flute', 'harp', 'violin'] tempo 60.0"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [],
+      "all_pass": true,
+      "note": "未试听：对比只检查编制/速度是否不同，不判断听感。"
+    }
+  ],
+  "overall_pass": true
+}

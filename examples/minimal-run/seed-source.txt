@@ -1,0 +1,6 @@
+String ranges and a triad spelling (minimal-demo seed).
+Written for the AutoLearn Pro minimal example, 2026-12-08; public domain.
+
+The violin sounds from G3 to A7.
+The cello sounds from C2 to A5.
+The C major triad is spelled C, E, G.

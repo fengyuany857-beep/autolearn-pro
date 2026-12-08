@@ -1,0 +1,48 @@
+{
+  "file": "task3_faulty_score.musicxml",
+  "errors": [
+    {
+      "id": "E1",
+      "kind": "range",
+      "part": "Flute",
+      "measure": 1,
+      "detail": "Written C8 (MIDI 108) exceeds the flute full range top D7 (98)."
+    },
+    {
+      "id": "E2",
+      "kind": "transposition",
+      "part": "Clarinet in Bb",
+      "measure": 1,
+      "detail": "Melody written at concert pitch (D5...); sounding pitch is a major second low (C5...). Correct written pitch is a major second above concert (E5...)."
+    },
+    {
+      "id": "E3",
+      "kind": "voice_crossing",
+      "part": "Violin vs Viola",
+      "measure": 2,
+      "detail": "Beat 1: violin D4 (62) sounds below viola A4 (69); first violin must stay above viola."
+    },
+    {
+      "id": "E4",
+      "kind": "rhythm",
+      "part": "Cello",
+      "measure": 3,
+      "detail": "Bar sums to 3 beats (half + quarter) in 4/4; one beat missing."
+    },
+    {
+      "id": "E5",
+      "kind": "mood_forbidden",
+      "part": "Trumpet in Bb + Snare Drum",
+      "measure": 1,
+      "detail": "Lullaby task forbids trumpet and snare; the trumpet is also marked fff, contradicting the gentle mood."
+    },
+    {
+      "id": "E6",
+      "kind": "range",
+      "part": "Horn in F",
+      "measure": 1,
+      "detail": "Written C2 (MIDI 36) is below the horn written range bottom F#2 (42)."
+    }
+  ],
+  "note": "Six planted errors (minimum required: five). The checker must flag each kind at least once on this file and flag none of them on task3_correct_repair.musicxml."
+}

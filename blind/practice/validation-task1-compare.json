@@ -1,0 +1,152 @@
+{
+  "results": [
+    {
+      "file": "task1_correct_march.musicxml",
+      "task": "task1",
+      "variant": "march",
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['trombone', 'trumpet_Bb']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "tempo",
+          "pass": true,
+          "detail": "tempo 108.0 bpm, expected 96-120"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Trumpet in Bb': 21, 'Trombone': 13, 'Snare Drum': 32}"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    },
+    {
+      "file": "task1_correct_lullaby.musicxml",
+      "task": "task1",
+      "variant": "lullaby",
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['cello', 'flute', 'violin']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "tempo",
+          "pass": true,
+          "detail": "tempo 66.0 bpm, expected 56-76"
+        },
+        {
+          "check": "dynamics_ceiling",
+          "pass": true,
+          "detail": "all ≤ mf"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Flute': 21, 'Violin': 21, 'Cello': 13}"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    },
+    {
+      "file": "contrast(march vs lullaby)",
+      "task": "task1",
+      "variant": "contrast",
+      "checks": [
+        {
+          "check": "mood_contrast",
+          "pass": true,
+          "detail": "march instruments ['snare', 'trombone', 'trumpet_Bb'] tempo 108.0; lullaby instruments ['cello', 'flute', 'violin'] tempo 66.0"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [],
+      "all_pass": true,
+      "note": "未试听：对比只检查编制/速度是否不同，不判断听感。"
+    }
+  ],
+  "overall_pass": true
+}

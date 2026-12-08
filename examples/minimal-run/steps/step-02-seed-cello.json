@@ -1,0 +1,1 @@
+{"claim":"The cello sounds from C2 to A5.","claim_type":"FACT","counterexamples":[],"evidence_ids":["seed-minimal-ranges"],"kind":"seed_claim","knowledge_id":"k-min-cello-range","locator":"section.txt line 4","mechanism":"standard orchestral string range, sounding pitch","prerequisites":[],"priority":5,"source_lineage":["seed-minimal-ranges"]}

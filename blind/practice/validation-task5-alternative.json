@@ -1,0 +1,73 @@
+{
+  "results": [
+    {
+      "file": "blind/practice/task5_correct_alternative.musicxml",
+      "task": "task5",
+      "variant": "alternative",
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['cello', 'horn_F', 'viola', 'violin']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": true,
+          "detail": "none present"
+        },
+        {
+          "check": "tempo",
+          "pass": true,
+          "detail": "tempo 80.0 bpm, expected 72-88"
+        },
+        {
+          "check": "dynamics_ceiling",
+          "pass": true,
+          "detail": "all ≤ mf"
+        },
+        {
+          "check": "rhythm",
+          "pass": true,
+          "detail": "every bar complete"
+        },
+        {
+          "check": "range",
+          "pass": true,
+          "detail": "all notes in range (written + sounding)"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": true,
+          "detail": "sounding pitches match the expected concert melody"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": true,
+          "detail": "no crossing at shared onsets"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Viola': 21, 'Violin': 21, 'Cello': 14, 'Horn in F': 14}"
+      ],
+      "all_pass": true,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    }
+  ],
+  "overall_pass": true
+}

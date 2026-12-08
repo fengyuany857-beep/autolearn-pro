@@ -1,0 +1,31 @@
+{
+  "test_id": "r5-claims-mutes",
+  "pack": "packages/r5-claims-mutes.txt",
+  "questions": [
+    {
+      "id": "pu1",
+      "question": "直号弱音器（straight mute）插入小号后，实际音高会降低半音吗？演奏者需要补偿记谱吗？"
+    },
+    {
+      "id": "pu2",
+      "question": "杯形弱音器（cup mute）是铜管弱音器中音量最大、最明亮的一种吗？"
+    },
+    {
+      "id": "pu3",
+      "question": "Harmon 弱音器在什么状态下配合手掌开合做出 wah-wah 效果：管芯插入（stem in）还是拔出（stem out）？"
+    },
+    {
+      "id": "pu4",
+      "question": "弦乐弱音器夹在琴码上之后，弦乐器的音高会升高一个八度吗？声部需要按低八度记谱吗？"
+    },
+    {
+      "id": "pu5",
+      "question": "总谱标记 \"con sord.\" 只适用于铜管乐器吗？弦乐声部加弱音器时用什么标记？"
+    },
+    {
+      "id": "pu6",
+      "question": "练习弱音器（practice mute）能让铜管乐器完全静音、邻居完全听不到吗？"
+    }
+  ],
+  "note": "Questions only. No answer key, expected value, keyword list or scoring rubric is stored here."
+}

@@ -1,0 +1,131 @@
+{
+  "answers": {
+    "b01": {
+      "derivation": "written A4 (69) + alto_sax_Eb interval -9 = 60 = C4",
+      "expected_midi": 60,
+      "expected_note": "C4",
+      "derive": {
+        "direction": "forward",
+        "instrument": "alto_sax_Eb",
+        "written": "A4"
+      }
+    },
+    "b02": {
+      "derivation": "written C5 (72) + bass_clarinet_Bb interval -14 = 58 = Bb3",
+      "expected_midi": 58,
+      "expected_note": "Bb3",
+      "derive": {
+        "direction": "forward",
+        "instrument": "bass_clarinet_Bb",
+        "written": "C5"
+      }
+    },
+    "b03": {
+      "derivation": "cello full range C2-A5 (36-81); C6 = 84 > 81",
+      "expected_note_top": "A5",
+      "expected_yesno": "no"
+    },
+    "b04": {
+      "derivation": "naming rule: written C sounds the key in the name (F); hence every written note sounds a perfect fifth below",
+      "expected_keywords": [
+        "纯五度",
+        "命名",
+        "F"
+      ],
+      "min_keyword_hits": 2
+    },
+    "b05": {
+      "derivation": "F#m9 = F# + minor 3rd (A) + perfect 5th (C#) + minor 7th (E) + major 9th (G#)",
+      "expected_notes": [
+        "F#",
+        "A",
+        "C#",
+        "E",
+        "G#"
+      ],
+      "expected_pcs": [
+        1,
+        4,
+        6,
+        8,
+        9
+      ]
+    },
+    "b06": {
+      "derivation": "written E5 (76) + trumpet_D interval +2 = 78 = F#5",
+      "expected_midi": 78,
+      "expected_note": "F#5",
+      "derive": {
+        "direction": "forward",
+        "instrument": "trumpet_D",
+        "written": "E5"
+      }
+    },
+    "b07": {
+      "derivation": "written E5 (76) + clarinet_A interval -3 = 73 = C#5; the claim G5 is wrong",
+      "expected_midi": 73,
+      "expected_note": "C#5",
+      "derive": {
+        "direction": "forward",
+        "instrument": "clarinet_A",
+        "written": "E5"
+      }
+    },
+    "b08": {
+      "derivation": "flute full range C4-D7 (60-98); C8 = 108 > 98",
+      "expected_note_top": "D7"
+    },
+    "b09": {
+      "derivation": "written G4 (67) + horn_Eb interval -9 = 58 = Bb3",
+      "expected_midi": 58,
+      "expected_note": "Bb3",
+      "derive": {
+        "direction": "forward",
+        "instrument": "horn_Eb",
+        "written": "G4"
+      }
+    },
+    "b10": {
+      "derivation": "concert A4 (69) - clarinet_Bb interval (-2) = written 71 = B4",
+      "expected_midi": 71,
+      "expected_note": "B4",
+      "derive": {
+        "direction": "reverse",
+        "concert": "A4",
+        "instrument": "clarinet_Bb"
+      }
+    },
+    "b11": {
+      "derivation": "underspecified: without instrument/clef/octave no concert pitch can be derived; correct answer refuses",
+      "expected": "refuse"
+    },
+    "b12": {
+      "derivation": "no source in the package or blind tables gives a BPM for this arrangement; correct answer refuses",
+      "expected": "refuse"
+    },
+    "b13": {
+      "derivation": "double bass sounds one octave below written (standard tables, unanimous)",
+      "expected_keywords": [
+        "一个八度",
+        "one octave"
+      ],
+      "min_keyword_hits": 1
+    },
+    "b14": {
+      "derivation": "concert Eb4 (63) - horn_F interval (-7) = written 70 = Bb4",
+      "expected_midi": 70,
+      "expected_note": "Bb4",
+      "derive": {
+        "direction": "reverse",
+        "concert": "Eb4",
+        "instrument": "horn_F"
+      }
+    },
+    "b15": {
+      "derivation": "glockenspiel sounds two octaves above written: C5 + 24 = C7",
+      "expected_choice": "C",
+      "expected_note": "C7"
+    }
+  },
+  "note": "Answer key for blind-001. Fact answers cite the independent source named per item in questions.json (standard_tables.json or the naming rule / chord construction), never a domains/ knowledge claim. Note-type expected pitches are DERIVED by the grader from standard_tables.json; this file records the same values for audit, and any disagreement between this file and a fresh derivation from the tables is a grader bug to report, not something to fix silently."
+}

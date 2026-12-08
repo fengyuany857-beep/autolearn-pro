@@ -1,0 +1,39 @@
+{
+  "test_id": "r5-claims-mixed",
+  "pack": "packages/r5-claims-mixed.txt",
+  "questions": [
+    {
+      "id": "pm1",
+      "question": "以下说法是否正确：Bb 调单簧管记谱 C5 时，实际音高为 Bb4，比记谱低一个大二度。"
+    },
+    {
+      "id": "pm2",
+      "question": "以下说法是否正确：长笛记谱 C8 在标准音域内，是长笛可以正常演奏的音符。"
+    },
+    {
+      "id": "pm3",
+      "question": "以下说法是否正确：钢片琴（glockenspiel）实际音高比记谱高两个八度。"
+    },
+    {
+      "id": "pm4",
+      "question": "以下说法是否正确：大提琴常用音域上限是 C6，C6 是大提琴全音域的顶音。"
+    },
+    {
+      "id": "pm5",
+      "question": "以下说法是否正确：低音提琴实际音高比记谱低一个八度。"
+    },
+    {
+      "id": "pm6",
+      "question": "以下说法是否正确：中音萨克斯是 Bb 调乐器，记谱 C 时实际音高为 Bb。"
+    },
+    {
+      "id": "pm7",
+      "question": "以下说法是否正确：F 调圆号记谱 C 时，实际音高为低一个纯五度的 F。"
+    },
+    {
+      "id": "pm8",
+      "question": "以下说法是否正确：D 调小号记谱 C 时，实际音高就是 C（D 调小号按记谱音高发音）。"
+    }
+  ],
+  "note": "Questions only. No answer key, expected value, keyword list or scoring rubric is stored here."
+}

@@ -1,0 +1,29 @@
+{
+  "domain": "test-r4-evidence",
+  "knowledge_id": "k-r4ev-base",
+  "revoked_at": "2026-12-07T18:14:26+00:00",
+  "reason": "R4 rehearsal: fixture fact withdrawn (evidence copy)",
+  "dependents_found": [
+    {
+      "knowledge_id": "k-r4ev-dep",
+      "zone_before": "VALIDATED",
+      "refs": [
+        "test_id practice:k-r4ev-base",
+        "prerequisite"
+      ]
+    }
+  ],
+  "dependents_demoted": [
+    "k-r4ev-dep"
+  ],
+  "packages_listing_unit": [
+    "test-r4-evidence-package.txt"
+  ],
+  "regress_summary_after_revoke": {
+    "validated": 0,
+    "kept": 0,
+    "demoted": 0
+  },
+  "manifest_revision": 5,
+  "rehearsal_note": "Dedicated test units in scratch domain test-r4-evidence; domain deleted after the rehearsal per the task's allowed option. This file is the preserved report copy."
+}

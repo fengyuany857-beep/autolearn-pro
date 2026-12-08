@@ -1,0 +1,70 @@
+{
+  "results": [
+    {
+      "file": "task3_faulty_score.musicxml",
+      "task": "task3",
+      "variant": null,
+      "checks": [
+        {
+          "check": "bar_count",
+          "pass": true,
+          "detail": "8 measures, expected 8"
+        },
+        {
+          "check": "time_signature",
+          "pass": true,
+          "detail": "expected 4/4"
+        },
+        {
+          "check": "required_instruments",
+          "pass": true,
+          "detail": "all present: ['cello', 'clarinet_Bb', 'flute', 'horn_F', 'viola', 'violin']"
+        },
+        {
+          "check": "forbidden_instruments",
+          "pass": false,
+          "detail": "forbidden present: ['trumpet_Bb', 'snare']"
+        },
+        {
+          "check": "dynamics_ceiling",
+          "pass": false,
+          "detail": "dynamics above mf: [('Trumpet in Bb', 1, 'fff')]"
+        },
+        {
+          "check": "rhythm",
+          "pass": false,
+          "detail": "Cello m3: 3.0 beats, expected 4.0"
+        },
+        {
+          "check": "range",
+          "pass": false,
+          "detail": "Flute m1: written C8 outside written range C4-D7; Flute m1: sounding C8 outside sounding range C4-D7; Horn in F m1: written C2 outside written range F#2-C6; Horn in F m1: sounding F1 outside sounding range B1-F5"
+        },
+        {
+          "check": "transposition_concert",
+          "pass": false,
+          "detail": "flute: 1 mismatched concert notes (first: [(0, 'C8', 'D5')]); clarinet_Bb: 21 mismatched concert notes (first: [(0, 'C5', 'D5'), (1, 'E5', 'F#5'), (2, 'G5', 'A5'), (3, 'F5', 'G5'), (4, 'E5', 'F#5')])"
+        },
+        {
+          "check": "voice_crossing",
+          "pass": false,
+          "detail": "Violin m2 beat 1.0: D4 not above Viola A4"
+        },
+        {
+          "check": "voice_overlap",
+          "pass": true,
+          "detail": "no overlap"
+        }
+      ],
+      "warnings": [],
+      "aesthetic_proxies": [
+        "note counts per part: {'Flute': 21, 'Clarinet in Bb': 21, 'Horn in F': 13, 'Violin': 20, 'Viola': 14, 'Cello': 13, 'Trumpet in Bb': 21, 'Snare Drum': 32}",
+        "spacing proxy: Violin vs Viola m3: gap 16 semitones (> octave)",
+        "doubling proxy: 3 parts in unison on F#5 at m2 beat 2.0; 3 parts in unison on E5 at m2 beat 3.0; 3 parts in unison on D5 at m2 beat 4.0 (+14 more)"
+      ],
+      "all_pass": false,
+      "note": "未试听：本检查为结构/记谱检查（音域、移调、节奏、声部、任务约束），不构成听觉验证；审美部分仅为结构代理，不是听觉结论。"
+    }
+  ],
+  "overall_pass": false
+}
