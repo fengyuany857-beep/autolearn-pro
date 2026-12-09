@@ -1,7 +1,7 @@
-# AutoLearn Pro — Portable Release 1.1.0-r10
+# AutoLearn Pro — Portable Release 1.1.1
 
 A self-contained release of the AutoLearn Pro learning executor ("release
-candidate", 2026-12-08). It is a **learning executor**, not a teacher: you
+candidate", 2026-12-10). It is a **learning executor**, not a teacher: you
 give it a learning contract (what to learn, from which materials, under
 which budget), and it extracts claims from seed material, checks them with
 mechanical practice, records verified content into a domain knowledge
@@ -13,11 +13,42 @@ independent testing, never by the executor's own score.
 requires an independent examiner or a human approver; this release has
 neither connected. See `LIMITATIONS.md` before relying on anything here.
 
+## What changed in 1.1.1
+
+- **Merged security hardening (PR #1).** Source audit of the 1.1.0-r10
+  frozen release plus eight remediation rounds (b1–b8) against the P0-02
+  knowledge-package path-boundary residual. V7-01 and V7-02 confirmed
+  fixed in scope by independent Codex verification (conclusion PARTIAL
+  through b8).
+- **First-run gate fix.** The merged release failed its gate 7/11, so the
+  release was held: S04 was a genuine regression (missing-required-dependency
+  hard refusal lost; restored — run-loop/step exit 2 naming `requests`,
+  as in r10), S05 was an outdated test (rewritten to the hardened
+  manual-only behaviour after the audit removed the dependency-override
+  path). S07/S09 only needed donor fixtures that the release package
+  intentionally does not ship.
+- **Verification on the frozen tree:** gate 11/11, ten security regression
+  suites 205/205, legacy suite 14/0, example packs verify and import
+  (66/0). Codex independent re-verification of the gatefix reported FAIL
+  (gate 10/11, legacy 10/4); both failures were traced to the verifier
+  sandbox (no egress; Chinese locale with the legacy harness feeding
+  English `no`, which first-run correctly rejects by design) and Muse
+  re-verified the same fixed commit PASS in a networked environment with
+  correct locale. The Codex FAIL is recorded in `CHANGELOG.md` and in the
+  GitHub Release notes, not hidden.
+- **Not claimed fixed:** P0-02. V8-01 is unrepaired (see `CHANGELOG.md`).
+  Still open: GP-002 formal audit, LICENSE / third-party rights,
+  blind-test sealing, remote install acceptance.
+- Example knowledge packs renamed from `*-1.1.0-r10.kpack.zip` to
+  `*-1.1.1.kpack.zip` (file contents unchanged; inner manifests keep the
+  r10 export provenance).
+
 ## What is in this package
 
 | File / directory | Contents |
 |---|---|
-| `SKILL.md` | Driver Skill (authoritative source: the Muse-side `autolearn-pro` Skill, shipped verbatim) + a generic-host playbook appendix carried over from the previous release: what this is, what it can do, how to call it, inputs/outputs, limits. Includes the mandatory first-run gate section (1.1.0-r10). |
+| `README.zh-CN.md` | This README in Simplified Chinese. |
+| `SKILL.md` | Driver Skill (authoritative source: the Muse-side `autolearn-pro` Skill, shipped verbatim) + a generic-host playbook appendix carried over from the previous release: what this is, what it can do, how to call it, inputs/outputs, limits. Includes the mandatory first-run gate section (introduced in 1.1.0-r10). |
 | `CORE.md` | AutoLearn Core: module map, what is generic vs what is a domain plugin. |
 | `RUNTIME.md` | The runtime: `bin/autolearn.py` CLI reference and how a run works. |
 | `ADAPTERS.md` | Model / Host / Domain adapter interfaces: the exact contracts and how to add a new adapter, with a minimal example. |
@@ -27,7 +58,7 @@ neither connected. See `LIMITATIONS.md` before relying on anything here.
 | `COMPATIBILITY.md` | Compatibility matrix: host / model / domain combinations actually measured, and what is NOT verified. |
 | `dependencies.json` | Machine-readable dependency manifest (RC1-F): 24 entries, each with install, alternative, permissions, and a functional verify probe. |
 | `bin/bootstrap.py`, `bin/doctor.py` | Bootstrap (workspace layout + MANUAL-ONLY install plan; installs nothing — `--allow-install`/`--yes` are recognised but fail early; use `first-run`) and Doctor (functional dependency probes, not presence checks). |
-| `CHANGELOG.md` | Version and change record, v1.0 → 1.1.0-r10, per round. |
+| `CHANGELOG.md` | Version and change record, v1.0 → 1.1.1, per round. |
 | `LIMITATIONS.md` | Honest limits: no independent examiner, no listening evaluation, no ASR/OCR, cost UNKNOWN, no continuous scheduling, flaky external search. |
 | `bin/`, `core/`, `adapters/` | The executor code itself (snapshot, see hashes below). |
 | `tests/` | The regression test suite (last measured results in `CHANGELOG.md`; not re-run for this release). |
@@ -54,17 +85,19 @@ Full instructions: `USER-MANUAL.md`. Installation detail: `INSTALL.md`.
 
 ## Snapshot identity
 
-- Executor version: **1.1.0-r10** (`bin/immunity.py:54`).
+- Executor version: **1.1.1** (`bin/immunity.py:54`).
 - `bin/autolearn.py` sha256:
-  `97379302345bc6b47095852a22be504cfbdac5cfe07efc9534b1c7e0c89cc34a`
-- Minimal-demo pack sha256:
+  `5d1a5a2581fe2bf605aac15caab3f53c04267dc6567c6ff35842802082fe7444`
+- Minimal-demo pack sha256 (`packages/minimal-demo-1.1.1.kpack.zip`):
   `791f2581be87ca6d4d7fe86523b3f9b5613f1e7539868e96411cd4c735208a43`
-- jrpg-orchestration pack sha256:
+- jrpg-orchestration pack sha256
+  (`packages/jrpg-orchestration-1.1.1.kpack.zip`):
   `74ca663ae814a4597121c4bbbde2d985d63fbd4740e78d39b069c7c0a109b11a`
-- Package hash list: `HASHES.sha256` covers the files of the **original
-  snapshot** only — a baseline. Files changed after that snapshot (the
-  security-hardening edits on this branch) intentionally do not match;
-  it is a tamper-evidence baseline, not a manifest of this checkout.
+- Package hash list: `HASHES.sha256` covers the files of the **frozen
+  1.1.1 tree** — 162 entries, all verified at freeze time (`sha256sum -c`
+  passes). It is the manifest of this release, not a baseline from an
+  earlier snapshot. The tag `v1.1.1` points at the frozen commit; later
+  commits on `main` are outside the manifest until it is regenerated.
 
 ## The one rule that changed during this release
 
