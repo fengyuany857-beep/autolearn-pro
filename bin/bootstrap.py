@@ -77,8 +77,22 @@ def load_manifest(source, workspace):
 
 def layout_workspace(source, workspace):
     """Copy code dirs (never overwrite existing files) and create state dirs."""
+    import stat as _stat
     src = Path(source).expanduser().resolve()
     ws = Path(workspace).expanduser().resolve()
+    # Preflight every target directory before creating any directory or
+    # copying any file so a symlinked/non-directory component refuses
+    # with zero leftover artifacts.
+    if os.path.lexists(ws):
+        st_ws = os.lstat(ws)
+        if not _stat.S_ISDIR(st_ws.st_mode):
+            raise _ioutil.WorkspacePathError(f"unsafe workspace root: {ws}")
+    for d in (*CODE_DIRS, *STATE_DIRS):
+        tdir = ws / d
+        if os.path.lexists(tdir):
+            st = os.lstat(tdir)
+            if not _stat.S_ISDIR(st.st_mode):
+                raise _ioutil.WorkspacePathError(f"unsafe path component: {tdir}")
     copied, skipped = [], []
     for d in CODE_DIRS:
         sdir, tdir = src / d, ws / d

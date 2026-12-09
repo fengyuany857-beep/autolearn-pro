@@ -405,8 +405,9 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
     """Export a domain to a kpack zip. Returns a report dict. The source
     domain is never modified — when the domain dir exists the units and
     manifest are read under the domain lock, so "never modified" means
-    only a pending, already-journaled transaction may be completed by
-    the roll-forward before the read. Default is a FULL package: the seed manifest
+    acquiring the lock may create `<domain_dir>/.lock` on first
+    acquisition and only a pending, already-journaled transaction may be
+    completed by the roll-forward before the read. Default is a FULL package: the seed manifest
     and passed-test attestations travel with the units, so a receiving
     host can audit the import clean. With light=True only the three base
     files are written; the manifest then records every VALIDATED unit as
@@ -414,10 +415,11 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
     # The unit rows and manifest revision are read under the domain lock
     # when the domain dir exists, so a pending transaction journal is
     # rolled forward first and the exported pair is one consistent
-    # snapshot. "The source domain is never modified" means: only a
-    # pending, already-journaled transaction may be completed — export
-    # itself writes nothing to the domain. An absent domain dir is never
-    # created (a missing dir exports as an empty pack, as before).
+    # snapshot. "The source domain is never modified" means: acquiring
+    # domain_txn may create <domain_dir>/.lock on first acquisition and
+    # only a pending, already-journaled transaction may be completed —
+    # export itself writes nothing else to the domain. An absent domain
+    # dir is never created (a missing dir exports as an empty pack, as before).
     dd = workspace_path(DOMAINS, identifier(domain_id, "domain id"))
     if dd.exists():
         with domain_txn(dd, base=BASE):

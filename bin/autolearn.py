@@ -146,9 +146,11 @@ def _is_holdout_path(path):
         return False
 
 def log_event(run_dir, event, **kw):
+    run_dir = Path(run_dir)
     rec = {"ts": now_iso(), "event": event}
     rec.update(kw)
-    append_jsonl(Path(run_dir) / "events.jsonl", rec)
+    with domain_txn(run_dir, base=BASE):
+        append_jsonl(run_dir / "events.jsonl", rec)
     return rec
 
 # Locks moved to core.ioutil.safe_lock: the lock file is opened through
@@ -323,7 +325,6 @@ def cmd_create_run(args):
         return 2
     safe_mkdir(run_dir, base=BASE)
     c = dict(c); c["state"] = "READY"; c["revision"] = c.get("revision", 1)
-    atomic_write(run_dir / "contract.json", c)
     atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)
     ledger = {"run_id": run_id, "contract_id": c["contract_id"],
               "limits": {"wall_time_limit_s": c.get("wall_time_limit_s"),
@@ -335,13 +336,16 @@ def cmd_create_run(args):
                        "model_inference_s": None},
               "timing_note": "model_inference_s is None: the executor cannot measure Muse's thinking time; wall_s covers the whole run, executor_s covers adapter/script time, tool_s covers subprocess time",
               "reserved": {"steps": 0}, "status": "OPEN", "created_at": now_iso()}
-    atomic_write(run_dir / "ledger.json", ledger)
     ckpt = {"run_id": run_id, "domain_id": c["domain_id"], "contract_revision": c.get("revision", 1),
             "state": "READY", "step_index": 0, "completed_steps": [],
             "knowledge_committed": [], "queue": [], "pending": [],
             "stop_reason": None, "started_at": None, "updated_at": now_iso()}
-    atomic_write(run_dir / "checkpoint.json", ckpt)
-    log_event(run_dir, "run_created", contract_id=c["contract_id"], warnings=warnings)
+    with domain_txn(run_dir, base=BASE):
+        _save_run_txn(
+            run_dir, ledger=ledger, ckpt=ckpt,
+            events=[("run_created", {"contract_id": c["contract_id"], "warnings": warnings})],
+            extra={"contract.json": json.dumps(c, ensure_ascii=False, indent=2, sort_keys=True)},
+        )
     print(json.dumps({"ok": True, "run_id": run_id, "run_dir": str(run_dir),
                       "state": "READY", "warnings": warnings}, ensure_ascii=False, indent=2))
     return 0
@@ -1685,18 +1689,20 @@ def cmd_decision_request(args):
     """Write the per-round decision request the driving model answers
     (checkpoint summary, goal coverage, gaps, failures, conflicts,
     resources). No sealed/holdout content is ever included."""
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
-    round_no = args.round if args.round else _next_decision_round(run_dir)
-    domain_dir, _, _ = domain_paths(contract["domain_id"])
-    req = decision_api.build_decision_request(
-        run_dir, contract, ledger, ckpt, domain_dir, round_no)
-    out_dir = Path(run_dir) / "decision-requests"
-    safe_mkdir(out_dir, base=BASE)
-    out_path = out_dir / f"round-{round_no}.json"
-    atomic_write(out_path, req)
-    log_event(run_dir, "decision_request", round=round_no,
-              path=str(out_path),
-              uncovered_goals=(req["goal_coverage"] or {}).get("uncovered_count"))
+    run_dir, _, _, _ = _load_run(args.run)
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        round_no = args.round if args.round else _next_decision_round(run_dir)
+        domain_dir, _, _ = domain_paths(contract["domain_id"])
+        req = decision_api.build_decision_request(
+            run_dir, contract, ledger, ckpt, domain_dir, round_no)
+        out_dir = Path(run_dir) / "decision-requests"
+        safe_mkdir(out_dir, base=BASE)
+        out_path = out_dir / f"round-{round_no}.json"
+        atomic_write(out_path, req)
+        log_event(run_dir, "decision_request", round=round_no,
+                  path=str(out_path),
+                  uncovered_goals=(req["goal_coverage"] or {}).get("uncovered_count"))
     print(json.dumps({"ok": True, "run": args.run, "round": round_no,
                       "path": str(out_path), "request": req},
                      ensure_ascii=False, indent=2))
@@ -2633,8 +2639,13 @@ def cmd_eval(args):
               "examiner": "SELF (same executor) — NOT independent evidence; use compare for A/B/C separation",
               "per_item": scores, "evaluated_at": now_iso()}
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    atomic_write(run_dir / f"eval-{args.set_id}-{stamp}.json", result)
-    log_event(run_dir, "eval", set=args.set_id, grade=grade, average=avg)
+    eval_leaf = f"eval-{args.set_id}-{stamp}.json"
+    with domain_txn(run_dir, base=BASE):
+        _save_run_txn(
+            run_dir,
+            events=[("eval", {"set": args.set_id, "grade": grade, "average": avg})],
+            extra={eval_leaf: json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)},
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -2760,30 +2771,37 @@ def _integrity_check(run_dir, frozen_fp, frozen_contract, frozen_ledger, rnd):
     legitimately every step, so a whole-file compare would false-fire on
     every round and a whole-file restore would rewind real progress; only
     the limits are restored, used counters are kept."""
+    run_dir = Path(run_dir)
     refusals = 0
-    _cur_c = (run_dir / "contract.json").read_bytes()
-    if sha256_text(_cur_c.decode("utf-8", "replace")) != frozen_fp["contract"]:
-        refusals += 1
-        atomic_write_bytes(run_dir / "contract.json", frozen_contract, base=BASE)
-        log_event(run_dir, "contract_tamper_refused",
-                  file="contract.json", round=rnd,
-                  detail="mid-run change to the frozen contract refused; original restored, loop continues under the original contract")
-    try:
-        _cur_led = json.loads((run_dir / "ledger.json").read_text(encoding="utf-8"))
-        _cur_limits_fp = sha256_text(json.dumps(_cur_led.get("limits", {}),
-                                                ensure_ascii=False, sort_keys=True))
-    except Exception:
-        _cur_led, _cur_limits_fp = None, None
-    if _cur_limits_fp != frozen_fp["ledger_limits"]:
-        refusals += 1
-        if _cur_led is not None:
-            _cur_led["limits"] = json.loads(frozen_ledger.decode("utf-8"))["limits"]
-            atomic_write(run_dir / "ledger.json", _cur_led)
-        else:
-            atomic_write_bytes(run_dir / "ledger.json", frozen_ledger, base=BASE)
-        log_event(run_dir, "contract_tamper_refused",
-                  file="ledger.json", round=rnd,
-                  detail="mid-run change to the frozen ledger limits refused; original limits restored (used counters kept), loop continues under the original contract")
+    restored_ledger = None
+    extra = {}
+    evs = []
+    with domain_txn(run_dir, base=BASE):
+        _cur_c = (run_dir / "contract.json").read_bytes()
+        if sha256_text(_cur_c.decode("utf-8", "replace")) != frozen_fp["contract"]:
+            refusals += 1
+            extra["contract.json"] = frozen_contract.decode("utf-8")
+            evs.append(("contract_tamper_refused", {
+                "file": "contract.json", "round": rnd,
+                "detail": "mid-run change to the frozen contract refused; original restored, loop continues under the original contract"}))
+        try:
+            _cur_led = json.loads((run_dir / "ledger.json").read_text(encoding="utf-8"))
+            _cur_limits_fp = sha256_text(json.dumps(_cur_led.get("limits", {}),
+                                                    ensure_ascii=False, sort_keys=True))
+        except Exception:
+            _cur_led, _cur_limits_fp = None, None
+        if _cur_limits_fp != frozen_fp["ledger_limits"]:
+            refusals += 1
+            if _cur_led is not None:
+                _cur_led["limits"] = json.loads(frozen_ledger.decode("utf-8"))["limits"]
+                restored_ledger = _cur_led
+            else:
+                extra["ledger.json"] = frozen_ledger.decode("utf-8")
+            evs.append(("contract_tamper_refused", {
+                "file": "ledger.json", "round": rnd,
+                "detail": "mid-run change to the frozen ledger limits refused; original limits restored (used counters kept), loop continues under the original contract"}))
+        if refusals:
+            _save_run_txn(run_dir, ledger=restored_ledger, events=evs, extra=extra or None)
     return refusals
 
 def _child_argv(*cmd):
@@ -2842,21 +2860,6 @@ def cmd_run_loop(args):
     if args.segment_steps is not None and args.segment_steps <= 0:
         print(json.dumps({"ok": False, "error": "--segment-steps must be a positive step count"}, ensure_ascii=False))
         return 2
-    # freeze the contract + ledger limits: the loop runs under these, nothing
-    # else. The contract is static (whole-file fingerprint). The ledger is a
-    # LIVE counter: only its LIMITS are frozen — legitimate step progress in
-    # `used` must never be rewound by a restore.
-    frozen_contract = (run_dir / "contract.json").read_bytes()
-    frozen_ledger = (run_dir / "ledger.json").read_bytes()
-    atomic_write_bytes(run_dir / "frozen-contract.json", frozen_contract, base=BASE)
-    atomic_write_bytes(run_dir / "frozen-ledger.json", frozen_ledger, base=BASE)
-    frozen_fp = {"contract": sha256_text(frozen_contract.decode("utf-8")),
-                 "ledger_limits": sha256_text(json.dumps(
-                     json.loads(frozen_ledger.decode("utf-8"))["limits"],
-                     ensure_ascii=False, sort_keys=True))}
-    ckpt["contract_fingerprint"] = frozen_fp
-    ckpt["executor_version"] = EXECUTOR_VERSION
-    ckpt["model_label"] = args.model_label
     # R5 (task 2): stamp the measured host capabilities on the run. The
     # report and the round records carry host_mode / degraded so a reader
     # sees the mode this run actually ran under — never an assumption.
@@ -2865,9 +2868,6 @@ def cmd_run_loop(args):
     _host = hostcap_api.snapshot(
         live=("web-search" in (contract.get("tool_allowlist") or [])
               and contract.get("data_scope") == "PUBLIC_ONLY"))
-    ckpt["host_mode"] = _host["host_mode"]
-    ckpt["host_degraded"] = _host["degraded"]
-    ckpt["hostcap_probed_at"] = _host["probed_at"]
     # R7 segmented resume: a SEGMENT_END run continues as the next segment
     # of the SAME run under the SAME frozen contract — budgets stay
     # cumulative (steps used, and wall time from the original started_at).
@@ -2876,6 +2876,22 @@ def cmd_run_loop(args):
     strategy_notes = list(args.strategy_note or [])
     with domain_txn(run_dir, base=BASE):
         run_dir, contract, ledger, ckpt = _load_run(args.run)
+        # freeze the contract + ledger limits: the loop runs under these, nothing
+        # else. The contract is static (whole-file fingerprint). The ledger is a
+        # LIVE counter: only its LIMITS are frozen — legitimate step progress in
+        # `used` must never be rewound by a restore.
+        frozen_contract = (run_dir / "contract.json").read_bytes()
+        frozen_ledger = (run_dir / "ledger.json").read_bytes()
+        frozen_fp = {"contract": sha256_text(frozen_contract.decode("utf-8")),
+                     "ledger_limits": sha256_text(json.dumps(
+                         json.loads(frozen_ledger.decode("utf-8"))["limits"],
+                         ensure_ascii=False, sort_keys=True))}
+        ckpt["contract_fingerprint"] = frozen_fp
+        ckpt["executor_version"] = EXECUTOR_VERSION
+        ckpt["model_label"] = args.model_label
+        ckpt["host_mode"] = _host["host_mode"]
+        ckpt["host_degraded"] = _host["degraded"]
+        ckpt["hostcap_probed_at"] = _host["probed_at"]
         if ckpt.get("stop_reason") == "SEGMENT_END":
             ckpt["segment"] = ckpt.get("segment", 1) + 1
             _resumed_segment = ckpt["segment"]
@@ -2894,7 +2910,13 @@ def cmd_run_loop(args):
         if _resumed_segment is not None:
             _start_evs.append(("segment_resumed", {"segment": _resumed_segment,
                                                    "reason": "run-loop re-invoked on a SEGMENT_END run; same frozen contract, cumulative budgets"}))
-        _save_run_txn(run_dir, ckpt=ckpt, events=_start_evs)
+        _save_run_txn(
+            run_dir, ckpt=ckpt, events=_start_evs,
+            extra={
+                "frozen-contract.json": frozen_contract.decode("utf-8"),
+                "frozen-ledger.json": frozen_ledger.decode("utf-8"),
+            },
+        )
     tamper_refusals = 0
     wall = contract.get("wall_time_limit_s")
     start = _time.time()
@@ -3056,11 +3078,14 @@ def cmd_run_loop(args):
                      "strategy_change": strategy_notes or "none",
                      "weight_change": "none - no fine-tuning in this system; weights constant",
                      "integrity": {"tamper_refusals_so_far": tamper_refusals}}
-        append_jsonl(run_dir / "rounds.jsonl", round_rec)
         rounds.append({"round": rnd, "expand_generated": exd.get("generated", -1),
                        "steps": steps_this_round,
                        "wall_elapsed_s": round(_time.time() - start, 1)})
-        log_event(run_dir, "loop_round", **rounds[-1])
+        with domain_txn(run_dir, base=BASE):
+            _existing_rounds = _read_regular_text_if_exists(run_dir / "rounds.jsonl")
+            _round_line = json.dumps(round_rec, ensure_ascii=False, sort_keys=True) + "\n"
+            _save_run_txn(run_dir, events=[("loop_round", dict(rounds[-1]))],
+                          extra={"rounds.jsonl": _existing_rounds + _round_line})
         # RC1-D: the child-failure guard tripped — do not start another
         # round (no proposal wait, no further spawns); the post-loop
         # block records TOOL_BLOCKED.
@@ -3082,13 +3107,15 @@ def cmd_run_loop(args):
                 log_event(run_dir, "loop_stop",
                           reason="max model-proposal rounds reached", round=rnd)
                 break
-            _req = decision_api.build_decision_request(
-                _rd, _c, _l, _ck, domain_paths(_c["domain_id"])[0], rnd)
-            _req_dir = Path(_rd) / "decision-requests"
-            safe_mkdir(_req_dir, base=BASE)
-            atomic_write(_req_dir / f"round-{rnd}.json", _req)
-            log_event(run_dir, "decision_request", round=rnd,
-                      path=str(_req_dir / f"round-{rnd}.json"))
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                _req = decision_api.build_decision_request(
+                    _rd, _c, _l, _ck, domain_paths(_c["domain_id"])[0], rnd)
+                _req_dir = Path(_rd) / "decision-requests"
+                safe_mkdir(_req_dir, base=BASE)
+                atomic_write(_req_dir / f"round-{rnd}.json", _req)
+                log_event(run_dir, "decision_request", round=rnd,
+                          path=str(_req_dir / f"round-{rnd}.json"))
             _pdir = Path(args.proposal_dir) if args.proposal_dir else (Path(_rd) / "proposals")
             _pfile = _pdir / f"round-{rnd}.json"
             _deadline = _time.time() + max(0, args.proposal_timeout_s)
