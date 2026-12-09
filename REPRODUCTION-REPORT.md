@@ -56,7 +56,7 @@
 - **修复前行为（以独立复验 b4 为准，未重放旧漏洞）：** `INDEPENDENT-VERIFICATION-b4.md` §2、§4、§9 与 `verify-clean-b4/` 动态确认：未初始化工作区中 `cmd_revoke` 的真实 `regress` 子进程被 first-run 门禁以 rc 2 拒绝，但 `cmd_revoke` 未检查返回码仍写 `status: "complete"` 并返回 rc 0。b4 同时确认 B-15 单 run 目录多文件写未事务化、b2 拒绝用例未升级全树快照，以及 7 项文档准确性错误。
 - **b5 修复差异：**
   - `bin/autolearn.py::cmd_revoke`：校验 `regress` 子进程 `returncode == 0` 与有效整数 summary；失败/被拒绝时写 `status: "regress_failed"`、`regress_returncode`、错误摘要并返回非零 rc；重复 revoke 区分 `pending_reports`/`failed_reports`/`unreadable_reports` 与 `regress_status`。
-  - `bin/autolearn.py` + `core/decision.py`（B-15）：所有 run 写入方统一 `domain_txn(run_dir, base=BASE)`，多文件写入（`ledger+checkpoint+events`、`cancelled+checkpoint+events`、`backlog+checkpoint+events`、`decisions.jsonl+DECISIONS.md`）统一走 `atomic_write_many` 日志化提交。
+  - `bin/autolearn.py` + `core/decision.py`（B-15）：b5 历史改动将 `cmd_step`/`cmd_enqueue`/`cmd_cancel`/`cmd_expand`/`_apply_proposal`/`cmd_finalize`/`cmd_run_loop` 检查点更新与 `append_decision` 纳入 `domain_txn(run_dir, base=BASE)` 与 `atomic_write_many`（注：b5 当时对“所有 run 写入方”的过强断言已被独立复验 b5/b6 反证，见下方 b6/b7 章节）。
   - `core/transfer.py::freeze_corpus_snapshot`：全树拒绝快照升级时发现其拒绝前已创建目标目录，补齐预检使拒绝零工件。
 - **无害构造与崩溃/并发注入证据：** `tests/test_txn_b5.py`（14 项）使用全新临时目录与无害哨兵，覆盖：未初始化 revoke 遭 first-run 拒绝（rc 2、`regress_failed`、哨兵不变）、失败后重复 revoke 全树不变、畸形/错误/非零 regress、manifest 崩溃（exit 73）重试保留 `regress_pending`、真实 first-run 初始化对照（rc 0、`complete`）；`cmd_step`（cost-gate/normal）、`cmd_cancel`、`append_decision` 崩溃点（exit 73）后下一操作前滚收敛、12 线程并发 `cmd_enqueue` 零丢失、毒化 run `.txn.json` 全树不变；全部 b2 拒绝类别的全树 lstat+SHA-256 快照验证。
 - **仍未覆盖：** 真实断电、存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 跨命名空间/外部副作用残余（R1/R3/R4/R8）、B-14 无锁读者快照、远端克隆/安装验收（无推送审批通道）、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。
@@ -72,5 +72,17 @@
   - `bin/autolearn.py`：`log_event` 纳入 `domain_txn(run_dir)`；`_integrity_check`、`cmd_create_run`、`cmd_eval`、`cmd_run_loop`（初始化 6 元数据 + frozen 副本、`rounds.jsonl`+`loop_round`）纳入 `domain_txn(run_dir)` + `_save_run_txn`；`cmd_decision_request` 与 `cmd_run_loop` 决策请求纳入 `domain_txn(run_dir)`（子目录顺序两次原子写，残余窗口已登记）。
   - `bin/bootstrap.py`：`layout_workspace` 预检全部目标目录使拒绝零工件。
   - `core/kpack.py`：`export_pack` docstring 补明首次取锁可创建 `.lock`。
-- **无害构造与崩溃/并发注入证据：** `tests/test_txn_b6.py`（17 项）复用 b5 独立验证的屏障/锁竞争/元数据对照夹具，验证 V5-01 屏障阻塞+预提交可见不丢+崩溃前滚+毒化日志不变、V5-02 `_integrity_check` 锁阻塞+保留 `used`+崩溃前滚及 create/eval/decision_request/rounds 锁与崩溃前滚、V5-03 6 字段在 `checkpoint.json` 全部存在、b2 全部 7 类逐类紧邻全树快照不变（ingest 区分合法回执与受保护区）。
+- **无害构造与崩溃/并发注入证据：** `tests/test_txn_b6.py`（17 项）复用 b5 独立验证的屏障/锁竞争/元数据对照夹具，验证：V5-01 屏障阻塞+预提交可见不丢+崩溃前滚+毒化日志不变；V5-02 `_integrity_check` 锁阻塞+保留 `used`+崩溃前滚、`cmd_create_run` 与 `cmd_eval` 崩溃前滚与毒化拒绝、`cmd_decision_request` 锁阻塞与毒化拒绝（不含崩溃前滚注入）、`rounds.jsonl`+`loop_round` 正常成功与毒化拒绝（不含崩溃前滚注入）；V5-03 6 字段在 `checkpoint.json` 全部存在；b2 全部 7 类逐类紧邻全树快照不变（ingest 区分合法回执与受保护区）。另注：独立验证 b6（`INDEPENDENT-VERIFICATION-b6.md` §2）独立补充了 `rounds.jsonl` 的 exit73 崩溃前滚通过证据，并动态证实 `decision_request` 两次写窗口下 exit73 可留下请求文件而缺事件（该独立证据不倒填为 b6 修复侧已测项）。
 - **仍未覆盖：** 真实断电、存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 残余（R1/R3/R4/R8、`decision-requests/round-N.json` 与 `events.jsonl` 崩溃窗口、无锁 run 读者）、B-14 无锁域读者与跨命名空间快照、长任务/真实付费副作用/全部插件、远端克隆/安装验收、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。
+
+## P0-02 b7 续查证据
+
+- **修复前行为（以独立复验 b6 为准，未重放旧漏洞）：** `INDEPENDENT-VERIFICATION-b6.md` §4 与 `verify-clean-b6/evidence/create-race.json` 动态确认：
+  - V6-01：`cmd_create_run` 无 `--force` 的存在性检查位于 `safe_mkdir` 与 `domain_txn` 之前；在 `safe_mkdir` 屏障下，并发 B 覆盖 A 已完成的创建与 enqueue（`no_force_b_overwrote_completed_enqueue=true`，queue 变空，events 为 `[run_created, enqueue, run_created]`）。
+  - V6-02：`cmd_create_run(force=True)` 遇到硬链接毒化 `.txn.json` 时虽拒绝且 `runs/<id>/` 与 `outside` 不变，但取锁前已替换 `contracts/race-contract.json` 并改变 `contracts/` 元数据（`poison_force_changed_entries` 记录这两项）。
+- **b7 修复差异：** `bin/autolearn.py::cmd_create_run` 在 `safe_mkdir` 前对全部 `_RUN_LEAVES` 与 `contracts/<cid>.json` 执行 `check_write_target(..., base=BASE)`，在 `domain_txn(run_dir)` 内前滚后复核 `not args.force` 非存在条件（若已有任一核心 run 文件则返回 rc 2 零覆写），并将 `atomic_write(contract_path, c)` 移入 `domain_txn(run_dir)` 且置于该存在性复核之后。
+- **无害构造与并发/崩溃/全树拒绝证据：** `tests/test_txn_b7.py`（4 项）使用全新临时目录与无害哨兵：
+  - 复用 `verify-clean-b6/create-race.py` 同构 `safe_mkdir` 屏障：A 创建+enqueue 后放行 B（`force=False`），B 返回 rc 2，A 的队列项、`events.jsonl`（`["run_created", "enqueue"]`）、`contracts/race-contract.json` 与整树快照均不变。
+  - A 在 `events.jsonl` 写入前 `os._exit(73)` 崩溃后，并发 B（`force=False`）前滚 A 的日志并拒绝（rc 2），A 的合同与事件完整保留。
+  - 毒化 `.txn.json`（硬链接/符号链接/损坏 JSON）及硬链接 `checkpoint.json`/`contracts/<cid>.json` 下 `cmd_create_run(force=True)` 全部 fail-closed，`tree_snapshot(self.root)`（含 `contracts/`、`runs/`、`outside`、哨兵）完全不变；附合法 `--force` 重建对照。
+- **仍未覆盖：** `cmd_create_run` 在 `atomic_write(contracts/<cid>.json)` 与 `_save_run_txn` 写入 `.txn.json` 之间的跨目录崩溃窗口、真实断电/存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 残余（R1/R3/R4/R8、请求+事件两次写窗口、完整无锁 run 读者）、B-14 无锁域读者与跨命名空间快照、长任务/真实付费副作用/全部插件、远端克隆/安装验收、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。

@@ -256,6 +256,8 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 
 ## P0-02 b5 续修（revoke complete 语义、B-15 事务化、B-14/文档准确化与 b2 全树拒绝证据）
 
+> **轮次说明（历史章节与当前边界区分）**：本节记录 b5 当时的改动与自验结论；其中“所有 run 写入方统一获取 `domain_txn` / R6 关闭”等 b5 历史断言已被独立复验 b5/b6 反证并由下方 b6、b7 章节修正替代，现行边界以 b7 章节及 `FINDINGS.json` 为准。
+
 ### 必修缺口一：B-17 `cmd_revoke` 的 `complete` 语义（已修，待独立复核）
 
 - **问题根因**：b4 独立复验（`INDEPENDENT-VERIFICATION-b4.md` §2、§4、§9）动态确认：未初始化工作区中真实 `regress` 子进程被 first-run 门禁以 rc 2 拒绝，但 `bin/autolearn.py:2478–2488` 未检查 `reg.returncode` 与 `summary` 合法性，仍把报告写成 `status: "complete"` 并返回 rc 0。
@@ -360,5 +362,58 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 | V5-01（`log_event` 并发丢事件） | 已修（待独立复验） | 纳入 `domain_txn(run_dir)`，与 `_save_run_txn` 串行化 |
 | V5-02（`_integrity_check`、create/eval/frozen/rounds/decision-request） | 已修/定界（待独立复验） | 单目录多文件均已联合日志化；`decision-requests/round-N.json` 与 `events.jsonl` 为锁内顺序两次原子写（残余崩溃窗口已登记）；锁内单文件 `_save_checkpoint`/`log_event`/`lease.json` 明确区分 |
 | V5-03（`cmd_run_loop` 初始化 6 元数据丢失） | 已修（待独立复验） | 锁内重读后重新合并 6 字段并随 `_save_run_txn` 落盘 |
-| R1 / R3 / R4 / R8 与无锁 run 读者（`cmd_status`、`_passed_step_index`） | 仍未修（无风险所有人签署） | 跨命名空间/外部副作用/PID 复用/无锁读边界不变，如实登记 |
-| B-14（无锁域读者与跨命名空间非快照） | 维持定界（未修全局快照） | 四组内置无锁域读者清单完整保留；`export_pack` 首次取锁可建 `.lock` 已同步至 docstring |
+| R1 / R3 / R4 / R8 与无锁 run 读者（b6 时仅列 `cmd_status`、`_passed_step_index`，b7 补全） | 仍未修（无风险所有人签署） | 跨命名空间/外部副作用/PID 复用/无锁读边界不变，详见下方 b7 补全清单 |
+| B-14（无锁域读者与跨命名空间非快照） | 维持定界（未修全局快照） | b7 补入 `core/intent.scan_domains` 与 `core/transfer.freeze_corpus_snapshot`；`export_pack` 首次取锁可建 `.lock` 已同步至 docstring |
+
+## P0-02 b7 续修（V6-01/V6-02 修复、B-14/B-15 读者清单补齐与文档准确化）
+
+独立复验 b6（`INDEPENDENT-VERIFICATION-b6.md` §4、§6、§9 与 `verify-clean-b6/evidence/create-race.json`）动态确认 V6-01 与 V6-02，并静态确认 B-14/B-15 无锁读者清单遗漏及 5 处文档准确性缺口。b7 逐项修复如下（修复方自验，待独立复核）：
+
+### 必修缺口一：V6-01 `cmd_create_run` 无 `--force` 并发覆盖（已修，待独立复核）
+
+- **根因**：`bin/autolearn.py:323` 的 `run_dir.exists() and not args.force` 仅在 `safe_mkdir` 与 `domain_txn` 之前检查；两个并发 `force=False` 调用同时通过检查后，后到达锁内者直接写入全新 ledger/checkpoint，覆盖先完成者的创建与已完成的 `cmd_enqueue`。
+- **b7 修复**：保留锁前快速拒绝（避免已有 run 目录时触发任何 mkdir/锁创建），并在 `with domain_txn(run_dir, base=BASE):` 内（已前滚任何待恢复 `.txn.json` 之后）增加锁内非存在复核：`if not args.force and any((run_dir / name).exists() for name in ("contract.json", "ledger.json", "checkpoint.json", "events.jsonl")): return 2`。无论先到者已完成创建+enqueue 还是在 `.txn.json` 落盘后崩溃（由后到者前滚恢复），后到 `force=False` 均返回 rc 2、零覆写。
+- **回归证据**（`tests/test_txn_b7.py::V601CreateRunNoForceRaceTests`，2 项）：复用 `verify-clean-b6/create-race.py` 同构 `safe_mkdir` 屏障，确认 `creator-a` 创建并 enqueue 后，`creator-b`（`force=False`）返回 rc 2、A 的队列项与 `events.jsonl`（`["run_created", "enqueue"]`）与 `contracts/race-contract.json` 及整树快照均完整保留；另含 A 在 `events.jsonl` 前 `os._exit(73)` 崩溃后 B 前滚并拒绝（rc 2）对照。
+
+### 必修缺口二：V6-02 `cmd_create_run --force` 毒化日志拒绝与跨目录写入范围（已修并准确收窄边界，待独立复核）
+
+- **根因**：b6 中 `atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)` 位于 `domain_txn(run_dir)` 之前；当 `runs/<id>/.txn.json` 被硬链接毒化时，`cmd_create_run(force=True)` 虽抛出 `WorkspacePathError` 且 `runs/<id>/` 与 `outside` 不变，但 `contracts/<cid>.json` 与 `contracts/` 元数据已被替换。
+- **b7 修复**：在 `safe_mkdir(run_dir)` 之前对全部 `_RUN_LEAVES` 与 `contracts/<cid>.json` 执行 `check_write_target(..., base=BASE)` 预检，并将 `atomic_write(contract_path, c)` 移入 `with domain_txn(run_dir, base=BASE):` 且置于锁内非存在复核之后。由此，毒化 `.txn.json`（硬链接/符号链接/损坏 JSON）或毒化叶（硬链接 `checkpoint.json` 或 `contracts/<cid>.json`）均在首次写入前 fail-closed，整棵工作区树（含 `contracts/`、`runs/`、`outside`、哨兵）零变化。
+- **逐入口写入范围说明（不以共享 helper 代替入口范围）**：`cmd_create_run` 涉及两个不同目录（`contracts/<cid>.json` 单文件 `atomic_write` 与 `runs/<id>/{contract.json,ledger.json,checkpoint.json,events.jsonl}` 的 `_save_run_txn` 联合日志）；毒化/并发拒绝时整树零写入，但若在 `atomic_write(contract_path, c)` 完成之后、`_save_run_txn` 写入 `.txn.json` 之前发生崩溃，仍存在跨目录非联合窗口（已如实登记）。
+- **回归证据**（`tests/test_txn_b7.py::V602CreateRunForcePoisonRefusalTests`，2 项）：复用 `create-race.py` 毒化场景，验证 `.txn.json` 硬链接/符号链接/损坏 JSON 以及硬链接 `checkpoint.json`/`contracts/<cid>.json` 下 `tree_snapshot(self.root)`（含 `contracts/`）完全不变，附合法 `--force` 重建对照。
+
+### 必修缺口三：B-14 内置无锁域读者清单补齐（静态核对源码）
+
+- **锁内域读者（进入 `domain_txn` 前滚后读 `knowledge.jsonl`+`manifest.json`）**：`export_pack`（既有域）、`cmd_apply`（既有域），以及 `commit`/`link`/`promote`/`quarantine`/`regress`/`revoke`/`import`/`counterexample`/`publish` 的锁内重读。
+- **内置无锁域读者（仅单文件原子替换语义，无全局快照）**：`cmd_knowledge`、`cmd_expand`（域前置扫描）、`cmd_audit`、`cmd_retest_pack`、`cmd_report`（经 `decision.load_committed_units`）、`decision.load_committed_units`、`cmd_step` practice 命名读、`promote`/`revoke`/`quarantine` 锁前拒绝筛选、`core/kpack.import_pack` 锁前 `_read_manifest`（`expected_revision` 提前拒绝）、`core/domain.load_adapter`（无锁读 `manifest.json` 决定 stock 适配器 hint）、`adapters/generic_research._package_units` 与 `adapters/jrpg_orchestration._package_units`（经 eval/compare/评分无锁读 `knowledge.jsonl`）、`core/kpack.imported_passed_steps`（经 audit/retest-pack 无锁读 `knowledge.jsonl`）、**`core/intent.py:126–170::scan_domains`**（经 `identify_domain`/`generate` 无域锁读 `knowledge.jsonl`）、**`core/transfer.py:164::freeze_corpus_snapshot`**（当 `domains` 作为语料根时逐文件复制，不取域快照锁——属语料抓取边界，不构成域一致快照），以及外部工具。
+
+### 必修缺口四：B-15 无锁 run 读者清单补齐（静态核对源码）
+
+- **内置无锁 run 读者（仅单文件原子替换语义；写回时的部分锁内重读可避免丢失更新，但不能把此前无锁计算变成一致读）**：
+  - `cmd_status`（读 `runs/<id>/{contract,ledger,checkpoint,events}`）
+  - `cmd_report`（`bin/autolearn.py:2722` 直接 `_load_run`、读 `eval-*.json` 与 `rounds.jsonl`）
+  - `_passed_step_index`（扫描 `runs/*/checkpoint.json`）
+  - `core/kpack._collect_passed_steps`（`core/kpack.py:218` 无 run 锁扫描 `runs/*/checkpoint.json`）
+  - `_rebuild_tests_for_unit`（`bin/autolearn.py:2018` 无 run 锁扫描 `runs/*/checkpoint.json`）
+  - `cmd_run_loop` 主循环锁外 `_load_run`（`:2984`/`:2996`/`:3043` 等）
+  - `cmd_eval`（`:2604`）、`cmd_submit_proposal`（`:1716`）等锁前 `_load_run`
+  - `core/transfer.py::freeze_corpus_snapshot`（当 `runs` 作为语料根时逐文件复制，不取 run 锁）
+
+### 必修缺口五：文档准确性 5 项修正（逐项核对源码）
+
+1. **`log_event` 归类修正**：`core/ioutil.py:326–334::append_text` 采用 `O_APPEND` + 文件 `flock` + `write`/`flush`/`fsync`，不是单文件原子替换（rename），也不走日志重放；新 run 锁只解决与 `_save_run_txn` 整文件替换并发时的丢事件窗口。`FINDINGS.json` 与 `LIMITATIONS.md` §16 已将 `log_event` 从“单文件原子写”拆出，单列为“锁内单文件追加（非原子 rename）”。
+2. **`LIMITATIONS.md` §16 `publish` 条件修正**：无 `--approved` 提前返回仅适用于 `publish PUBLISHED`；`publish CANDIDATE` 无 `--approved` 会进入 `domain_txn`（`bin/autolearn.py:2657`）。
+3. **`REPRODUCTION-REPORT.md` b6 证据归属修正**：明确 b6 新测试对 `cmd_decision_request` 仅覆盖锁竞争与毒化拒绝，对 `rounds.jsonl`+`loop_round` 仅覆盖正常成功与毒化拒绝，不包含那两类的崩溃前滚注入；独立验证 b6 另行补充了 `rounds` 崩溃前滚通过证据，并动态证实 `decision_request` 存在请求文件在而事件缺的崩溃窗口。
+4. **历史 b5 断言与当前章节区分**：已在 b5 章节显式标注其过强断言（“所有 run 写者 / R6 关闭”）已被 b6/b7 修正替代；`FINDINGS.json` 不再以“completed for built-in single-run-directory writers”掩盖 V6-01 或跨目录/子目录残余。
+5. **`FINDINGS.json` `follow_up.open` 补齐**：纳入 V6-01/V6-02（b7 已修待独立复验）以及独立 exit73 证实的 `decision-requests/round-N.json` + `decision_request` 事件两次写崩溃残余。
+
+### b7 新增/变更写入点与残余处置总表
+
+| 项 | 写入模式 / 边界 | 当前状态（修复侧，待独立复验） | 对应测试 / 察觉方式 |
+|---|---|---|---|
+| V6-01（`cmd_create_run` 无 `--force` 并发覆盖） | `domain_txn(run_dir)` 锁内非存在复核 | 已修（待独立复验） | `tests/test_txn_b7.py::V601CreateRunNoForceRaceTests`（2 项，复用 `create-race.py` 屏障） |
+| V6-02（`cmd_create_run --force` 毒化日志前改 `contracts/`） | 预检 `check_write_target` + `contracts/<cid>.json` 移入 `domain_txn` 锁内存在性复核后 | 已修并收窄跨目录边界（待独立复验） | `tests/test_txn_b7.py::V602CreateRunForcePoisonRefusalTests`（2 项，整树含 `contracts/` 不变 + 合法对照）；跨目录崩溃窗口已登记 |
+| V5-01 / V5-02 / V5-03 | 见 b6 表；`log_event` 明确为锁内追加非原子 rename | b6 独立复验在限定范围内成立 | `test_txn_b6` 17/17 + `INDEPENDENT-VERIFICATION-b6.md` §2–§3 |
+| 请求文件 + `decision_request` 事件两次写窗口 | `decision-requests/round-N.json` 与 `events.jsonl` 锁内顺序两次写 | 未修残余（无风险所有人签署） | 独立 exit73 已证实可留下请求文件而缺事件 |
+| R1 / R3 / R4 / R8 与 B-15 无锁 run 读者（完整清单） | 跨命名空间/外部副作用/PID 复用/无锁读 | 未修残余（无风险所有人签署） | 清单已补齐；R1/R3 看 `recovered`/`commit_duplicate`，R4 比对域与 `knowledge_committed` |
+| B-14 无锁域读者（含 `intent.scan_domains`、`transfer.freeze_corpus_snapshot`） | 单文件原子替换，无全局快照 | 维持定界（清单已补齐） | 见上方 B-14 清单与语料抓取边界 |

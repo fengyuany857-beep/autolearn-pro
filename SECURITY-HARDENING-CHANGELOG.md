@@ -60,3 +60,11 @@
 - `core/kpack.py`：`export_pack` docstring 补明首次取锁会创建 `.lock`。
 - 文档准确化：更新 `FINDINGS.json`（`follow_up.open`、B-12 失败分支同步 B-17、B-15 精准范围与残余表）、`LIMITATIONS.md` §16（恢复入口条件前提与锁前提前返回、`regress_pending` 收窄为结果未记录、B-15 单文件/联合日志区分）及全部五份审计文档；保留 b5 既有 7 项已纠正表述不回退。
 - 回归：`test_txn_b6` 17/17（新，含 V5-01/02/03 及 b2 全部 7 类逐类紧邻全树拒绝快照）、`test_txn_b5` 14/14、`test_txn_b4` 16/16、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
+
+## P0-02 b7 V6-01/V6-02 修复、B-14/B-15 清单补齐与文档准确化
+
+- `bin/autolearn.py`（V6-01）：`cmd_create_run` 在 `domain_txn(run_dir)` 内（待恢复 `.txn.json` 前滚之后）复核 `not args.force` 非存在条件，防止并发无 `--force` 创建覆盖先完成者的创建+enqueue 或崩溃后恢复的 run。
+- `bin/autolearn.py`（V6-02）：`cmd_create_run` 在 `safe_mkdir` 前对全部 `_RUN_LEAVES` 与 `contracts/<cid>.json` 执行 `check_write_target(..., base=BASE)`，并将 `atomic_write(contract_path, c)` 移入 `domain_txn(run_dir)` 锁内非存在复核之后，使毒化 `.txn.json` 或毒化叶拒绝时整树（含 `contracts/`）零写入；同时明确登记 `contracts/<cid>.json` 与 `runs/<id>/` 跨目录非联合崩溃窗口。
+- B-14 / B-15 清单补齐：B-14 内置无锁域读者补入 `core/intent.py::scan_domains` 与 `core/transfer.py::freeze_corpus_snapshot`（并说明语料抓取边界）；B-15 无锁 run 读者补入 `cmd_report`、`core/kpack._collect_passed_steps`、`_rebuild_tests_for_unit`、`cmd_run_loop` 锁外 `_load_run`、`cmd_eval`/`cmd_submit_proposal` 锁前读与 `core/transfer.freeze_corpus_snapshot`。
+- 文档准确化（5 项）：`log_event` 从“单文件原子写”拆出为“锁内单文件追加（`O_APPEND`+`flock`+`fsync`，非原子 rename）”；`LIMITATIONS.md` §16 `publish` 无 `--approved` 限定为 `PUBLISHED`（`CANDIDATE` 会入锁）；修正 `REPRODUCTION-REPORT.md` b6 对 `decision_request`/`rounds` 的证据归属；显式区分 b5 历史断言与 b6/b7 现行边界；`FINDINGS.json` `follow_up.open` 补入 V6-01/V6-02 与独立证实的请求+事件两次写崩溃残余。
+- 回归：`test_txn_b7` 4/4（新）、`test_txn_b6` 17/17、`test_txn_b5` 14/14、`test_txn_b4` 16/16、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
