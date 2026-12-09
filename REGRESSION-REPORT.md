@@ -36,7 +36,7 @@
 - `python3 tests/test_security_kpack.py`：66 通过、0 失败。
 - `python3 tests/test_safe_writes_b2.py`：37/37。覆盖日志三崩溃点前滚、损坏/链接日志拒绝、域并发提交、导入拒绝矩阵（链接叶、链接域目录、修订冲突、坏包）、逐入口写入矩阵（ingest local/paper/video/audio、bootstrap、export_pack、import_pack、freeze_corpus_snapshot、intent/doctor --out/grade_* json_out、XML 助手、check_isolation 复制、commit/promote/regress/revoke/quarantine/publish/finalize）。替身工具均为无害模拟，无真实网络或外部二进制。
 - `python3 tests/test_legacy_import_b2.py`：6/6。旧格式/缺失版本拒绝、v1 降级与域级证据归档、路径样式 ID 与越界成员名拒绝、工作区外哨兵不变。
-- `tests/test_rc1a_fix2.py`：经独立验证方遗留的 `legacy-initialized.py` 外部 runner（先以 `first-run` 初始化再跑测）为 10 通过 4 失败；不经 runner 为 10/4 —— 与 b1 基线完全一致，4 个失败均为 first-run 门禁拒绝，非本轮引入。
+- `tests/test_rc1a_fix2.py`：经外部 runner（复制自独立验证方的 `legacy-initialized.py`，指向 d0ba2c9 干净克隆；先以真实 `first-run` 初始化工作区再原样运行旧测试，未改断言）为 14 通过 0 失败；不经 runner 为 10 通过 4 失败（G3/G4a/G4b/G5，first-run 门禁拒绝），与 b1 基线一致。
 - 以下旧套件失败在修复前后逐项相同，属环境性（缺 `blind/sealed`、`release/` 路径、first-run 门禁、网络），**不构成双向证据**：`test_immunity_r4`、`test_r5`、`test_r6a`、`test_r8b`、`test_rc1d`、`test_runtime_r4`（门禁拒绝）；`test_r8a`、`test_rc1v_fix`、`test_rc1gate`、`test_rc1a`（缺 sealed/release 资产）；`test_rc1b`（fixture FileNotFoundError）；`test_rc1c` 2 失败；`test_rc1f` 14/15；`test_rc1f_fix` 4 失败；`test_r6_c1` 7 失败；`test_rc1a_fix` 13 通过 10 门禁失败。`test_r7a`、`test_r7b`、`test_remediation` 通过（remediation 曾因 first-run 网络验证超时出现一次性 flake，复跑全过）。
 - `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
 - 未在旧提交上重放越界写入；拒绝断言以哨兵+清单快照为准，非仅退出码。
