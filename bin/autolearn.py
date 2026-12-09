@@ -314,18 +314,19 @@ def cmd_create_run(args):
     # dir and the contract file must validate inside the workspace
     # namespace (no traversal, no symlinked component).
     run_dir = workspace_path(RUNS, identifier(run_id, "run id"))
-    workspace_path(CONTRACTS, identifier(c["contract_id"], "contract_id") + ".json")
+    contract_path = workspace_path(CONTRACTS, identifier(c["contract_id"], "contract_id") + ".json")
     workspace_path(DOMAINS, identifier(c["domain_id"], "domain_id"))
     # Every fixed run leaf this command will write is preflighted BEFORE
     # the first mkdir — a symlinked leaf is refused, never written through.
     for name in _RUN_LEAVES:
         workspace_path(run_dir, name)
+        check_write_target(run_dir / name, base=BASE)
+    check_write_target(contract_path, base=BASE)
     if run_dir.exists() and not args.force:
         print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
         return 2
     safe_mkdir(run_dir, base=BASE)
     c = dict(c); c["state"] = "READY"; c["revision"] = c.get("revision", 1)
-    atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)
     ledger = {"run_id": run_id, "contract_id": c["contract_id"],
               "limits": {"wall_time_limit_s": c.get("wall_time_limit_s"),
                          "max_steps": c.get("max_steps"),
@@ -341,6 +342,10 @@ def cmd_create_run(args):
             "knowledge_committed": [], "queue": [], "pending": [],
             "stop_reason": None, "started_at": None, "updated_at": now_iso()}
     with domain_txn(run_dir, base=BASE):
+        if not args.force and any((run_dir / name).exists() for name in ("contract.json", "ledger.json", "checkpoint.json", "events.jsonl")):
+            print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
+            return 2
+        atomic_write(contract_path, c)
         _save_run_txn(
             run_dir, ledger=ledger, ckpt=ckpt,
             events=[("run_created", {"contract_id": c["contract_id"], "warnings": warnings})],
