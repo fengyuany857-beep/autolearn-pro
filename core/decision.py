@@ -516,24 +516,32 @@ def append_decision(run_dir, record):
     run_dir = Path(run_dir)
     rec = {"at": now_iso(), "schema": "autolearn-decision/v1"}
     rec.update(record)
-    from core.ioutil import (append_jsonl, append_text, check_write_target,
-                             safe_lock)
+    from core import ioutil as _io
     md = run_dir / "DECISIONS.md"
     jpath = run_dir / "decisions.jsonl"
-    # Preflight both history files before any write: a linked or
-    # non-regular leaf is refused, never appended through.
-    check_write_target(md)
-    check_write_target(jpath)
-    # The heading decision and the record belong to one critical
-    # section: without the lock two processes could both see a missing
-    # DECISIONS.md and both write the heading.
-    with safe_lock(run_dir / ".decisions.lock"):
-        append_jsonl(jpath, rec)
-        if not md.exists():
-            append_text(md, "# Decisions — model-driven learning loop (R6)\n\n"
-                            "One entry per round: decision, expected benefit, "
-                            "actual result, feedback, next-round strategy. "
-                            "Machine-readable copy: decisions.jsonl.\n\n")
+    # Preflight both history files and the transaction journal before any write:
+    # a linked or non-regular leaf is refused, never written through.
+    _io.check_write_target(md, base=_io.BASE)
+    _io.check_write_target(jpath, base=_io.BASE)
+    _io.check_write_target(run_dir / ".txn.json", base=_io.BASE)
+    # Journal both decisions.jsonl and DECISIONS.md together under the run
+    # transaction lock so a mid-write crash rolls both forward atomically.
+    with _io.domain_txn(run_dir, base=_io.BASE):
+        existing_j = ""
+        if jpath.exists():
+            with _io._parent(jpath, base=_io.BASE) as (fd, leaf):
+                existing_j = _io._read_regular(fd, leaf).decode("utf-8")
+        new_j = existing_j + json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
+        existing_md = ""
+        if md.exists():
+            with _io._parent(md, base=_io.BASE) as (fd, leaf):
+                existing_md = _io._read_regular(fd, leaf).decode("utf-8")
+        md_head = ""
+        if not existing_md:
+            md_head = ("# Decisions — model-driven learning loop (R6)\n\n"
+                       "One entry per round: decision, expected benefit, "
+                       "actual result, feedback, next-round strategy. "
+                       "Machine-readable copy: decisions.jsonl.\n\n")
         lines = [f"## Round {rec.get('round')} — {rec.get('source')} "
                  f"({rec.get('at')})", "",
                  f"- decision: {rec.get('decision')}",
@@ -545,5 +553,9 @@ def append_decision(run_dir, record):
                  f"tasks_enqueued: {rec.get('tasks_enqueued')} | "
                  f"tasks_rejected: {rec.get('tasks_rejected')}",
                  ""]
-        append_text(md, "\n".join(lines))
+        new_md = existing_md + md_head + "\n".join(lines)
+        _io.atomic_write_many(run_dir, {
+            "decisions.jsonl": new_j,
+            "DECISIONS.md": new_md,
+        }, base=_io.BASE)
     return rec

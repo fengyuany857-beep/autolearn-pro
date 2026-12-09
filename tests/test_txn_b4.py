@@ -253,6 +253,19 @@ class _DomainBase(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return self._run_child(op, domain, point=point)
 
+    def _init_first_run(self):
+        """Initialize self.ws through the real first-run gate (decision=no)
+        so child `regress` invocations invoked by cmd_revoke can genuinely
+        succeed rather than being refused by the first-run gate."""
+        env = dict(os.environ)
+        env["LC_ALL"] = "en_US.UTF-8"
+        env["LANG"] = "en_US.UTF-8"
+        p = subprocess.run(
+            [sys.executable, str(ROOT / "bin" / "autolearn.py"),
+             "--workspace", str(self.ws), "first-run", "--lang", "en"],
+            input="no\n", capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
 
 # ------------------------------------------------------- A/B. retry recovery
 class RetryRecoveryTests(_DomainBase):
@@ -368,6 +381,7 @@ class JournalPointRetryTests(_DomainBase):
         completed fresh (ok non-duplicate, report completed by the
         real regress child)."""
         domain = "dom-r-jpt"
+        self._init_first_run()
         d = self._mk_domain(domain, kid="k-r1")
         p = self._crash("revoke", domain, ".txn.json")
         self.assertEqual(p.returncode, 73, p.stderr[-500:])
@@ -417,6 +431,7 @@ class LegitDuplicateTests(_DomainBase):
         complete revoke (report status "complete"). State category:
         duplicate success (no recovery needed)."""
         domain = "dom-r-dup"
+        self._init_first_run()
         d = self._mk_domain(domain, kid="k-r1")
         rc, out, raw = self._revoke(domain)
         self.assertEqual(rc, 0, raw)
@@ -451,6 +466,7 @@ class LegitDuplicateTests(_DomainBase):
         self.assertEqual(out["revision"], rev_before + 1, out)
 
         domain2 = "dom-legit-r"
+        self._init_first_run()
         d2 = self._mk_domain(domain2, kid="k-r1")
         rev_before = _manifest(d2)["revision"]
         rc, out, raw = self._revoke(domain2)
@@ -486,6 +502,7 @@ class PoisonedJournalDuplicateTests(_DomainBase):
         preflight / recovery refuses, nothing is written, the sentinel
         is untouched."""
         domain = "dom-r-pois"
+        self._init_first_run()
         d = self._mk_domain(domain, kid="k-r1")
         rc, out, raw = self._revoke(domain)
         self.assertEqual(rc, 0, raw)
@@ -622,8 +639,10 @@ class FullSnapshotRefusalTests(_DomainBase):
 
     def test_export_absent_domain_not_created(self):
         """Entry point: kpack.export_pack for a domain that does not
-        exist. State category: refusal unchanged — the export refuses
-        and does not create the domain dir."""
+        exist. Absent-domain export succeeds with an empty pack written
+        to self.outdir (outside the snapshot roots); the protection
+        verified here is that the missing domain directory is never
+        created and the workspace tree is lstat-identical."""
         before = tree_snapshot(self.root)
         kpack.export_pack("dom-ghost", self.outdir / "ghost.kpack.zip")
         self.assertFalse((self.ws / "domains" / "dom-ghost").exists())

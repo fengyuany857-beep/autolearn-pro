@@ -986,6 +986,37 @@ def _save_checkpoint(run_dir, ckpt):
     ckpt["updated_at"] = now_iso()
     atomic_write(Path(run_dir) / "checkpoint.json", ckpt)
 
+def _read_regular_text_if_exists(path):
+    path = Path(path)
+    if not path.exists():
+        return ""
+    with _io._parent(path, base=BASE) as (fd, leaf):
+        return _io._read_regular(fd, leaf).decode("utf-8")
+
+def _save_run_txn(run_dir, *, ledger=None, ckpt=None, events=None, extra=None):
+    """Commit run-level multi-file state atomically via domain_txn's
+    journal (<run_dir>/.txn.json). Must be called inside
+    domain_txn(run_dir, base=BASE)."""
+    run_dir = Path(run_dir)
+    entries = {}
+    if ledger is not None:
+        entries["ledger.json"] = json.dumps(ledger, ensure_ascii=False, indent=2, sort_keys=True)
+    if ckpt is not None:
+        ckpt["updated_at"] = now_iso()
+        entries["checkpoint.json"] = json.dumps(ckpt, ensure_ascii=False, indent=2, sort_keys=True)
+    if events:
+        existing_ev = _read_regular_text_if_exists(run_dir / "events.jsonl")
+        new_lines = []
+        for ev_name, ev_kw in events:
+            rec = {"ts": now_iso(), "event": ev_name}
+            rec.update(ev_kw)
+            new_lines.append(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+        entries["events.jsonl"] = existing_ev + "".join(new_lines)
+    if extra:
+        entries.update(extra)
+    if entries:
+        atomic_write_many(run_dir, entries, base=BASE)
+
 def _budget_exhausted(ledger, ckpt):
     lim = ledger["limits"]
     if lim.get("max_steps") is not None and ledger["used"]["steps"] >= lim["max_steps"]:
@@ -1089,6 +1120,11 @@ def cmd_step(args):
     the linked knowledge unit CANDIDATE -> VALIDATED (test evidence recorded).
     A failed practice step records a negative result and queues remediation
     with a changed method (never a blind retry of the identical step)."""
+    run_dir = _run_dir(args.run)
+    with domain_txn(run_dir, base=BASE):
+        return _cmd_step_locked(args, run_dir)
+
+def _cmd_step_locked(args, run_dir):
     run_dir, contract, ledger, ckpt = _load_run(args.run)
     # crash recovery FIRST: before any queue-empty or terminated check, or a
     # mid-step crash would look like an empty queue and lose the item.
@@ -1097,9 +1133,9 @@ def cmd_step(args):
     if ckpt.get("in_progress"):
         ip = ckpt.pop("in_progress")
         ckpt["queue"].append(ip["item"])
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "recovered", reason="in-progress step from interrupted run re-queued",
-                  step=ip.get("step"))
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("recovered", {"reason": "in-progress step from interrupted run re-queued",
+                                             "step": ip.get("step")})])
     # RC1-D: a PAUSED run (SEGMENT_END) resumes through the same path
     # as a resumable TERMINATED run. A direct step on a paused run is a
     # manual resume: it clears the pause and runs the next queued item.
@@ -1113,10 +1149,10 @@ def cmd_step(args):
             ckpt["state"] = "ACTIVE"; ckpt["stop_reason"] = None
             ckpt.pop("segment_end", None)
             ckpt["resumed_after_queue_empty"] = ckpt.get("resumed_after_queue_empty", 0) + 1
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "resumed", reason=("segment resumed after SEGMENT_END pause"
-                                                  if _prev_reason == "SEGMENT_END"
-                                                  else "queue refilled after QUEUE_EMPTY"))
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("resumed", {"reason": ("segment resumed after SEGMENT_END pause"
+                                                          if _prev_reason == "SEGMENT_END"
+                                                          else "queue refilled after QUEUE_EMPTY")})])
         else:
             _label = "paused" if ckpt.get("state") == "PAUSED" else "terminated"
             print(json.dumps({"ok": False, "error": f"run {_label}: {ckpt.get('stop_reason')}"}, ensure_ascii=False))
@@ -1131,8 +1167,7 @@ def cmd_step(args):
     exhausted = _budget_exhausted(ledger, ckpt)
     if exhausted:
         ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = exhausted
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "terminated", reason=exhausted)
+        _save_run_txn(run_dir, ckpt=ckpt, events=[("terminated", {"reason": exhausted})])
         print(json.dumps({"ok": False, "stop_reason": exhausted}, ensure_ascii=False))
         return 3
     if ledger["limits"] != {"wall_time_limit_s": contract.get("wall_time_limit_s"),
@@ -1167,10 +1202,10 @@ def cmd_step(args):
                                         "at": now_iso(), "executor_s": 0.0})
         ckpt["step_index"] += 1
         ledger["used"]["steps"] += 1
-        _save_ledger(run_dir, ledger)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "cost_gate_refused", kind=dropped.get("kind"),
-                  cost_class=_cost_class, reason=_gate_reason)
+        _save_run_txn(run_dir, ledger=ledger, ckpt=ckpt,
+                      events=[("cost_gate_refused", {"kind": dropped.get("kind"),
+                                                     "cost_class": _cost_class,
+                                                     "reason": _gate_reason})])
         print(json.dumps({"ok": True, "run": args.run, "step": ckpt["step_index"],
                           "item": dropped,
                           "result": {"outcome": "COST_GATE_REFUSED", "summary": _gate_reason},
@@ -1205,7 +1240,7 @@ def cmd_step(args):
     import time as _time
     _step_t0 = _time.perf_counter()
     try:
-        with safe_lock(run_dir / ".lock", base=BASE):
+        with domain_txn(run_dir, base=BASE):
             run_dir, contract, ledger, ckpt = _load_run(args.run)
             if ckpt.get("state") == "READY":
                 ckpt["state"] = "ACTIVE"; ckpt["started_at"] = now_iso()
@@ -1368,19 +1403,18 @@ def cmd_step(args):
             if ckpt.get("started_at"):
                 start = datetime.fromisoformat(ckpt["started_at"])
                 ledger["used"]["wall_s"] = round((datetime.now(UTC) - start).total_seconds(), 1)
-            _save_ledger(run_dir, ledger)
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "step", step=step_no, kind=item.get("kind"),
-                      outcome=result.get("outcome"), executor_s=exec_s,
-                      detail=str(result.get("summary", ""))[:300])
+            _save_run_txn(run_dir, ledger=ledger, ckpt=ckpt,
+                          events=[("step", {"step": step_no, "kind": item.get("kind"),
+                                            "outcome": result.get("outcome"), "executor_s": exec_s,
+                                            "detail": str(result.get("summary", ""))[:300]})])
     except Exception as e:
         # an error outside the adapter call (commit, checkpoint write) is a
         # run-level failure, not a step failure: record it and stop cleanly.
         try:
             _run_dir, _c, _l, _ck = _load_run(args.run)
             _ck["fatal_error"] = f"{type(e).__name__}: {e}"[:300]
-            _save_checkpoint(_run_dir, _ck)
-            log_event(_run_dir, "fatal", error=_ck["fatal_error"])
+            _save_run_txn(_run_dir, ckpt=_ck,
+                          events=[("fatal", {"error": _ck["fatal_error"]})])
         except Exception:
             pass
         print(json.dumps({"ok": False, "error": f"step fatal: {e}"[:300]}, ensure_ascii=False))
@@ -1405,32 +1439,35 @@ def _item_signature(item):
     return sha256_text(json.dumps(keys, ensure_ascii=False, sort_keys=True))
 
 def cmd_enqueue(args):
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
+    run_dir = _run_dir(args.run)
     item = load_json(args.item)
     item.setdefault("priority", args.priority)
     item.setdefault("source", args.source)
     sig = _item_signature(item)
-    seen = {_item_signature(i) for i in ckpt.get("queue", [])}
-    # A failed step is not "done": its item may be re-queued after a fix
-    # (e.g. an adapter bug). Only successfully completed items block re-queue.
-    seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
-             if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
-    if sig in seen:
-        print(json.dumps({"ok": False, "error": "duplicate queue item (same kind/task/claim already queued or done)", "signature": sig[:12]}, ensure_ascii=False))
-        return 2
-    ckpt.setdefault("queue", []).append(item)
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "enqueue", kind=item.get("kind"), priority=item["priority"], source=item.get("source"))
-    print(json.dumps({"ok": True, "queue_len": len(ckpt["queue"]), "item": item}, ensure_ascii=False))
-    return 0
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        seen = {_item_signature(i) for i in ckpt.get("queue", [])}
+        # A failed step is not "done": its item may be re-queued after a fix
+        # (e.g. an adapter bug). Only successfully completed items block re-queue.
+        seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
+                 if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
+        if sig in seen:
+            print(json.dumps({"ok": False, "error": "duplicate queue item (same kind/task/claim already queued or done)", "signature": sig[:12]}, ensure_ascii=False))
+            return 2
+        ckpt.setdefault("queue", []).append(item)
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("enqueue", {"kind": item.get("kind"), "priority": item["priority"], "source": item.get("source")})])
+        print(json.dumps({"ok": True, "queue_len": len(ckpt["queue"]), "item": item}, ensure_ascii=False))
+        return 0
 
 def cmd_cancel(args):
     run_dir = _run_dir(args.run)
-    atomic_write_text(run_dir / "cancelled", json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False), base=BASE)
-    _, _, _, ckpt = _load_run(args.run)
-    ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = "CANCELLED"
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "cancelled", reason=args.reason or "user cancel")
+    with domain_txn(run_dir, base=BASE):
+        _, _, _, ckpt = _load_run(args.run)
+        ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = "CANCELLED"
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("cancelled", {"reason": args.reason or "user cancel"})],
+                      extra={"cancelled": json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False)})
     print(json.dumps({"ok": True, "run": args.run, "state": "TERMINATED",
                       "note": "no new steps will start; late results are quarantined, not published"}, ensure_ascii=False))
     return 0
@@ -1474,6 +1511,11 @@ def cmd_expand(args):
     run or its evidence seeds are in the contract's seed_ids; everything
     else goes to runs/<run-id>/backlog.md and NEVER silently enters the
     queue (the R3 leak: an unrelated old prereq study entered the run)."""
+    run_dir = _run_dir(args.run)
+    with domain_txn(run_dir, base=BASE):
+        return _cmd_expand_locked(args, run_dir)
+
+def _cmd_expand_locked(args, run_dir):
     run_dir, contract, ledger, ckpt = _load_run(args.run)
     domain = contract["domain_id"]
     generated, queued, deferred, skipped = [], [], [], []
@@ -1568,23 +1610,24 @@ def cmd_expand(args):
         for b in backlog:
             blines.append(f"- [{b['unit']}] {b['topic']} — {b['reason']}")
         blines.append("")
-        atomic_write_text(run_dir / "backlog.md", "\n".join(blines), base=BASE)
+        extra = {"backlog.md": "\n".join(blines)}
+    else:
+        extra = None
     # RC1-D: expansion that queues work also resumes a PAUSED run
     # (same resumable-state rule as QUEUE_EMPTY / GOAL_UNCOVERED).
+    evs = []
     if queued and ckpt.get("state") in ("TERMINATED", "PAUSED"):
         ckpt["state"] = "ACTIVE"
         ckpt["stop_reason"] = None
         ckpt["resumed_by_expansion"] = ckpt.get("resumed_by_expansion", 0) + 1
-        log_event(run_dir, "resumed", reason="expansion queued new items")
-    _save_checkpoint(run_dir, ckpt)
+        evs.append(("resumed", {"reason": "expansion queued new items"}))
     if not generated:
         ckpt["low_yield_streak"] = ckpt.get("low_yield_streak", 0) + 1
-        _save_checkpoint(run_dir, ckpt)
     else:
         ckpt["low_yield_streak"] = 0
-        _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "expand", generated=len(generated), queued=len(queued),
-              deferred_budget=len(deferred), skipped_duplicate=len(skipped))
+    evs.append(("expand", {"generated": len(generated), "queued": len(queued),
+                           "deferred_budget": len(deferred), "skipped_duplicate": len(skipped)}))
+    _save_run_txn(run_dir, ckpt=ckpt, events=evs, extra=extra)
     print(json.dumps({"ok": True, "run": args.run, "generated": len(generated),
                       "queued": len(queued), "deferred_budget": len(deferred),
                       "skipped_duplicate": len(skipped),
@@ -1599,29 +1642,33 @@ def _apply_proposal(run_dir, contract, ledger, ckpt, tasks, round_no,
     """Enqueue validated proposal tasks (dedup by signature, like expand).
     Resumes a GOAL_UNCOVERED / QUEUE_EMPTY terminated run when work
     arrives. Returns {enqueued, rejected_duplicate, items}."""
-    enqueued, rejected = [], []
-    seen = {_item_signature(i) for i in ckpt.get("queue", [])}
-    seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
-             if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
-    for item in tasks:
-        item = dict(item)
-        item.setdefault("priority", 4)
-        sig = _item_signature(item)
-        if sig in seen:
-            rejected.append(item.get("knowledge_id") or item.get("topic") or str(sig)[:12])
-            continue
-        seen.add(sig)
-        ckpt.setdefault("queue", []).append(item)
-        enqueued.append(item)
-    # RC1-D: a proposal that enqueues work also resumes a PAUSED run.
-    if enqueued and ckpt.get("state") in ("TERMINATED", "PAUSED") and ckpt.get("stop_reason") in ("QUEUE_EMPTY", "GOAL_UNCOVERED", "SEGMENT_END"):
-        ckpt["state"] = "ACTIVE"
-        ckpt["stop_reason"] = None
-        ckpt["resumed_by_proposal"] = ckpt.get("resumed_by_proposal", 0) + 1
-        log_event(run_dir, "resumed", reason="model proposal queued new items")
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "proposal_applied", round=round_no, source=source,
-              enqueued=len(enqueued), rejected_duplicate=len(rejected))
+    run_dir = Path(run_dir)
+    with domain_txn(run_dir, base=BASE):
+        ckpt = load_json(run_dir / "checkpoint.json")
+        enqueued, rejected = [], []
+        seen = {_item_signature(i) for i in ckpt.get("queue", [])}
+        seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
+                 if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
+        for item in tasks:
+            item = dict(item)
+            item.setdefault("priority", 4)
+            sig = _item_signature(item)
+            if sig in seen:
+                rejected.append(item.get("knowledge_id") or item.get("topic") or str(sig)[:12])
+                continue
+            seen.add(sig)
+            ckpt.setdefault("queue", []).append(item)
+            enqueued.append(item)
+        # RC1-D: a proposal that enqueues work also resumes a PAUSED run.
+        evs = []
+        if enqueued and ckpt.get("state") in ("TERMINATED", "PAUSED") and ckpt.get("stop_reason") in ("QUEUE_EMPTY", "GOAL_UNCOVERED", "SEGMENT_END"):
+            ckpt["state"] = "ACTIVE"
+            ckpt["stop_reason"] = None
+            ckpt["resumed_by_proposal"] = ckpt.get("resumed_by_proposal", 0) + 1
+            evs.append(("resumed", {"reason": "model proposal queued new items"}))
+        evs.append(("proposal_applied", {"round": round_no, "source": source,
+                                         "enqueued": len(enqueued), "rejected_duplicate": len(rejected)}))
+        _save_run_txn(run_dir, ckpt=ckpt, events=evs)
     return {"enqueued": len(enqueued), "rejected_duplicate": len(rejected),
             "items": enqueued}
 
@@ -2075,19 +2122,19 @@ def cmd_finalize(args):
             ckpt["state"] = "PAUSED"
             ckpt["stop_reason"] = reason
             ckpt.pop("segment_end", None)
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "segment_paused", stop_reason=reason, resumable=True,
-                      note="segment allowance spent; re-invoke run-loop to resume under the same frozen contract")
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("segment_paused", {"stop_reason": reason, "resumable": True,
+                                                      "note": "segment allowance spent; re-invoke run-loop to resume under the same frozen contract"})])
         elif reason == "ACTIVE":
             # No verdict yet: leave state and stop_reason exactly as they are.
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "finalize_checked", stop_reason=reason)
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("finalize_checked", {"stop_reason": reason})])
         else:
             ckpt["state"] = "TERMINATED"
             ckpt["stop_reason"] = reason
             ckpt.pop("segment_end", None)
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "finalized", stop_reason=reason)
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("finalized", {"stop_reason": reason})])
     # RC1-D: when the run is still live (ACTIVE) but carries a recorded
     # pause reason (a SEGMENT_END pause whose one-shot marker was already
     # consumed by an earlier finalize), report the recorded reason — not
@@ -2342,9 +2389,10 @@ def _revoke_report_state(ddir, kid):
     names are validated against the same rule that generated them; a
     linked / non-regular or unreadable report is never followed — it is
     reported in the unreadable list instead. Returns
-    (pending_report_names, unreadable_report_names), both sorted."""
+    (pending_report_names, failed_report_names, unreadable_report_names),
+    all sorted."""
     pat = re.compile("revoke-" + re.escape(kid) + r"-\d{8}T\d{6}\.json")
-    pending, unreadable = [], []
+    pending, failed, unreadable = [], [], []
     for entry in sorted(Path(ddir).iterdir()):
         if not pat.fullmatch(entry.name):
             continue
@@ -2352,11 +2400,14 @@ def _revoke_report_state(ddir, kid):
             with _io._parent(entry, base=BASE) as (fd, leaf):
                 raw = _io._read_regular(fd, leaf)
             doc = json.loads(raw.decode("utf-8"))
-            if doc.get("status") == "regress_pending":
+            st = doc.get("status")
+            if st == "regress_pending":
                 pending.append(entry.name)
+            elif st == "regress_failed":
+                failed.append(entry.name)
         except Exception:
             unreadable.append(entry.name)
-    return pending, unreadable
+    return pending, failed, unreadable
 
 
 def cmd_revoke(args):
@@ -2411,15 +2462,21 @@ def cmd_revoke(args):
             # A duplicate revoke reports state only: it never re-runs
             # regress and never rewrites a report — a crash-recovered
             # transaction still shows its pending reports as pending.
-            pending, unreadable = _revoke_report_state(ddir, kid)
+            pending, failed, unreadable = _revoke_report_state(ddir, kid)
+            if pending:
+                reg_state = "pending"
+            elif failed:
+                reg_state = "failed"
+            else:
+                reg_state = "none_pending"
             print(json.dumps({"ok": True, "duplicate": True,
                               "knowledge_id": kid, "zone": "REVOKED",
                               "revision": load_json(mpath).get("revision"),
                               "recovered_journal": recovered,
                               "pending_reports": pending,
+                              "failed_reports": failed,
                               "unreadable_reports": unreadable,
-                              "regress_status": ("pending" if pending
-                                                 else "none_pending")},
+                              "regress_status": reg_state},
                              ensure_ascii=False))
             return 0
         dependents = []
@@ -2474,18 +2531,59 @@ def cmd_revoke(args):
                                  "manifest.json": _manifest_json(manifest),
                                  report_path.name: _manifest_json(report)},
                           base=BASE)
-    # run regress for real and record its summary in the report
-    reg = subprocess.run(_child_argv("regress", "--domain", domain),
-                         capture_output=True, text=True, timeout=120)
+    # run regress for real and record its summary in the report.
+    # Only a zero exit code AND a valid regress summary (int validated/kept/
+    # demoted, no error key) mark the report "complete" and return rc 0.
+    # Any refusal (e.g. first-run gate rc 2), non-zero exit, timeout, or
+    # malformed/error summary records status "regress_failed" and exits
+    # non-zero — never silently reporting complete.
+    reg_rc = None
+    reg_ok = False
     try:
-        reg_summary = json.loads(reg.stdout).get("summary")
-    except Exception:
-        reg_summary = {"error": (reg.stderr or reg.stdout)[-300:]}
+        reg = subprocess.run(_child_argv("regress", "--domain", domain),
+                             capture_output=True, text=True, timeout=120)
+        reg_rc = reg.returncode
+        try:
+            reg_doc = json.loads(reg.stdout)
+        except Exception:
+            reg_doc = None
+        summary = reg_doc.get("summary") if isinstance(reg_doc, dict) else None
+        summary_valid = (
+            isinstance(summary, dict)
+            and "error" not in summary
+            and all(isinstance(summary.get(k), int) and not isinstance(summary.get(k), bool)
+                    for k in ("validated", "kept", "demoted"))
+        )
+        if reg_rc == 0 and summary_valid:
+            reg_ok = True
+            reg_summary = summary
+        else:
+            if isinstance(reg_doc, dict) and reg_doc.get("error"):
+                err_detail = str(reg_doc.get("error"))[:300]
+            elif isinstance(summary, dict) and summary.get("error"):
+                err_detail = str(summary.get("error"))[:300]
+            else:
+                err_detail = ((reg.stderr or reg.stdout or "").strip()
+                              or f"regress exited with rc {reg_rc}")[-300:]
+            reg_summary = {"status": "failed", "returncode": reg_rc,
+                           "error": err_detail}
+    except Exception as e:
+        reg_summary = {"status": "failed", "returncode": reg_rc,
+                       "error": f"{type(e).__name__}: {e}"[:300]}
+    report["regress_returncode"] = reg_rc
     report["regress_summary_after_revoke"] = reg_summary
-    report["status"] = "complete"
+    if reg_ok:
+        report["status"] = "complete"
+        atomic_write(report_path, report)
+        print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
+        return 0
+    report["status"] = "regress_failed"
     atomic_write(report_path, report)
-    print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
-    return 0
+    print(json.dumps({"ok": False,
+                      "error": "revoke committed but post-revoke regress failed",
+                      "regress_returncode": reg_rc,
+                      "report": report}, ensure_ascii=False, indent=2))
+    return reg_rc if isinstance(reg_rc, int) and reg_rc != 0 else 1
 
 # ---------------------------------------------------------------- evaluation
 def cmd_eval(args):
@@ -2775,26 +2873,28 @@ def cmd_run_loop(args):
     # cumulative (steps used, and wall time from the original started_at).
     # Only the segment counter moves; nothing is re-authorized.
     _resumed_segment = None
-    if ckpt.get("stop_reason") == "SEGMENT_END":
-        ckpt["segment"] = ckpt.get("segment", 1) + 1
-        _resumed_segment = ckpt["segment"]
-        ckpt.pop("segment_end", None)
-        ckpt["stop_reason"] = None
-        ckpt["state"] = "ACTIVE"
     strategy_notes = list(args.strategy_note or [])
-    if strategy_notes:
-        ckpt.setdefault("strategy_changes", []).extend(
-            [{"at": now_iso(), "note": n} for n in strategy_notes])
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "loop_start", executor_version=EXECUTOR_VERSION,
-              model_label=args.model_label, strategy_notes=strategy_notes,
-              segment=ckpt.get("segment", 1),
-              resumed_segment=_resumed_segment,
-              segment_steps=args.segment_steps,
-              weight_change="none - no fine-tuning in this system; weights constant")
-    if _resumed_segment is not None:
-        log_event(run_dir, "segment_resumed", segment=_resumed_segment,
-                  reason="run-loop re-invoked on a SEGMENT_END run; same frozen contract, cumulative budgets")
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        if ckpt.get("stop_reason") == "SEGMENT_END":
+            ckpt["segment"] = ckpt.get("segment", 1) + 1
+            _resumed_segment = ckpt["segment"]
+            ckpt.pop("segment_end", None)
+            ckpt["stop_reason"] = None
+            ckpt["state"] = "ACTIVE"
+        if strategy_notes:
+            ckpt.setdefault("strategy_changes", []).extend(
+                [{"at": now_iso(), "note": n} for n in strategy_notes])
+        _start_evs = [("loop_start", {"executor_version": EXECUTOR_VERSION,
+                                      "model_label": args.model_label, "strategy_notes": strategy_notes,
+                                      "segment": ckpt.get("segment", 1),
+                                      "resumed_segment": _resumed_segment,
+                                      "segment_steps": args.segment_steps,
+                                      "weight_change": "none - no fine-tuning in this system; weights constant"})]
+        if _resumed_segment is not None:
+            _start_evs.append(("segment_resumed", {"segment": _resumed_segment,
+                                                   "reason": "run-loop re-invoked on a SEGMENT_END run; same frozen contract, cumulative budgets"}))
+        _save_run_txn(run_dir, ckpt=ckpt, events=_start_evs)
     tamper_refusals = 0
     wall = contract.get("wall_time_limit_s")
     start = _time.time()
@@ -2823,17 +2923,18 @@ def cmd_run_loop(args):
         under the frozen contract. A run whose goals are met (or whose
         budget is spent) keeps its real terminal reason instead."""
         nonlocal segment_closed
-        _rd, _c, _l, _ck = _load_run(args.run)
-        if classify_stop(_rd, _c, _l, _ck) != "ACTIVE":
-            return False
-        _ck["segment_end"] = True
-        _ck.setdefault("segment_history", []).append(
-            {"segment": _ck.get("segment", 1), "ended_at": now_iso(),
-             "steps_used": _l["used"]["steps"], "stop_reason": "SEGMENT_END"})
-        _save_checkpoint(_rd, _ck)
-        log_event(run_dir, "segment_end", segment=_ck.get("segment", 1),
-                  round=rnd, steps_used=_l["used"]["steps"],
-                  reason="per-invocation step allowance spent; run paused, resumable by re-invoking run-loop")
+        with domain_txn(run_dir, base=BASE):
+            _rd, _c, _l, _ck = _load_run(args.run)
+            if classify_stop(_rd, _c, _l, _ck) != "ACTIVE":
+                return False
+            _ck["segment_end"] = True
+            _ck.setdefault("segment_history", []).append(
+                {"segment": _ck.get("segment", 1), "ended_at": now_iso(),
+                 "steps_used": _l["used"]["steps"], "stop_reason": "SEGMENT_END"})
+            _save_run_txn(_rd, ckpt=_ck,
+                          events=[("segment_end", {"segment": _ck.get("segment", 1),
+                                                   "round": rnd, "steps_used": _l["used"]["steps"],
+                                                   "reason": "per-invocation step allowance spent; run paused, resumable by re-invoking run-loop"})])
         segment_closed = True
         return True
 
@@ -2843,10 +2944,11 @@ def cmd_run_loop(args):
         tamper_refusals += _integrity_check(run_dir, frozen_fp, frozen_contract,
                                             frozen_ledger, rnd)
         if deadline and _time.time() > deadline - margin:
-            _rd, _c, _l, _ck = _load_run(args.run)
-            _ck["wall_exhausted"] = True
-            _save_checkpoint(_rd, _ck)
-            log_event(run_dir, "loop_stop", reason="wall budget nearly exhausted", round=rnd)
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                _ck["wall_exhausted"] = True
+                _save_run_txn(_rd, ckpt=_ck,
+                              events=[("loop_stop", {"reason": "wall budget nearly exhausted", "round": rnd})])
             break
         if ledger["limits"].get("max_steps") is not None and ledger["used"]["steps"] >= ledger["limits"]["max_steps"]:
             log_event(run_dir, "loop_stop", reason="step budget exhausted", round=rnd)
@@ -2873,9 +2975,10 @@ def cmd_run_loop(args):
             if not ckpt.get("queue"):
                 break
             if deadline and _time.time() > deadline - margin:
-                _rd, _c, _l, _ck = _load_run(args.run)
-                _ck["wall_exhausted"] = True
-                _save_checkpoint(_rd, _ck)
+                with domain_txn(run_dir, base=BASE):
+                    _rd, _c, _l, _ck = _load_run(args.run)
+                    _ck["wall_exhausted"] = True
+                    _save_checkpoint(_rd, _ck)
                 break
             if ledger["limits"].get("max_steps") is not None and ledger["used"]["steps"] >= ledger["limits"]["max_steps"]:
                 break
@@ -2923,10 +3026,11 @@ def cmd_run_loop(args):
         # mid-segment and classify_stop would report LOW_YIELD instead of
         # letting the segment close as SEGMENT_END.
         if steps_this_round > 0:
-            _rd, _c, _l, _ck = _load_run(args.run)
-            if _ck.get("low_yield_streak"):
-                _ck["low_yield_streak"] = 0
-                _save_checkpoint(_rd, _ck)
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                if _ck.get("low_yield_streak"):
+                    _ck["low_yield_streak"] = 0
+                    _save_checkpoint(_rd, _ck)
         new_steps = _ck.get("completed_steps", [])[_completed_before:]
         passes = [s for s in new_steps if s.get("result", {}).get("outcome") == "PASS"]
         failures = [{"step": s.get("step"), "kind": s.get("item", {}).get("kind"),
@@ -3033,9 +3137,10 @@ def cmd_run_loop(args):
                 # too — reset the low-yield streak (see the steps reset
                 # above); a model-driven loop that keeps receiving work
                 # must not be stopped as LOW_YIELD.
-                _rd3, _c3, _l3, _ck3 = _load_run(args.run)
-                _ck3["low_yield_streak"] = 0
-                _save_checkpoint(_rd3, _ck3)
+                with domain_txn(run_dir, base=BASE):
+                    _rd3, _c3, _l3, _ck3 = _load_run(args.run)
+                    _ck3["low_yield_streak"] = 0
+                    _save_checkpoint(_rd3, _ck3)
                 continue
             # No proposal in time: rule-expand fallback, recorded.
             _ex2 = _sp.run(_child_argv("expand", "--run", args.run),
@@ -3076,16 +3181,16 @@ def cmd_run_loop(args):
     # reports FAILED instead. Either way the exit is an explicit
     # failure state, never a silent spin.
     if child_failure_abort is not None:
-        _rd, _c, _l, _ck = _load_run(args.run)
-        _ck["tool_failures_consecutive"] = max(_ck.get("tool_failures_consecutive", 0), 3)
-        _ck["state"] = "TERMINATED"
-        _ck["stop_reason"] = "TOOL_BLOCKED"
-        _ck["child_failure_abort"] = child_failure_abort
-        _save_checkpoint(_rd, _ck)
-        log_event(run_dir, "loop_stop",
-                  reason="repeated step subprocess failures",
-                  consecutive_failures=child_failure_abort["consecutive_failures"],
-                  last_returncode=child_failure_abort["last_returncode"])
+        with domain_txn(run_dir, base=BASE):
+            _rd, _c, _l, _ck = _load_run(args.run)
+            _ck["tool_failures_consecutive"] = max(_ck.get("tool_failures_consecutive", 0), 3)
+            _ck["state"] = "TERMINATED"
+            _ck["stop_reason"] = "TOOL_BLOCKED"
+            _ck["child_failure_abort"] = child_failure_abort
+            _save_run_txn(_rd, ckpt=_ck,
+                          events=[("loop_stop", {"reason": "repeated step subprocess failures",
+                                                 "consecutive_failures": child_failure_abort["consecutive_failures"],
+                                                 "last_returncode": child_failure_abort["last_returncode"]})])
     fin = _sp.run(_child_argv("finalize", "--run", args.run),
                   capture_output=True, text=True, timeout=60)
     try:

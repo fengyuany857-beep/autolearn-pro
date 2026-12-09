@@ -191,18 +191,15 @@ def freeze_corpus_snapshot(base, roots, dest, label=None):
                 f"{root_abs}: the snapshot would be searched as corpus")
     if dest_abs.exists() and any(dest_abs.iterdir()):
         raise ValueError(f"snapshot dest {dest_abs} is not empty")
-    _ioutil.safe_mkdir(dest_abs)
-    files = []
+    # Preflight all corpus roots and source files before creating dest_abs
+    # so a refused freeze (missing root, symlink/hardlink, or escaping path)
+    # leaves zero artifacts on disk.
+    planned = []
     for r in sorted(roots):
         root = _resolve(r, base)
         if not root.exists():
             raise FileNotFoundError(f"corpus root missing: {root}")
-        # Create the root dir in the snapshot even when it holds no
-        # files yet: an empty corpus root is still a root, and the
-        # validator requires every recorded root to exist in the
-        # snapshot (an absent empty root failed validation in the
-        # first RC1-C test run).
-        _ioutil.safe_mkdir(dest_abs / r, base=dest_abs)
+        entries = []
         for p in sorted(root.rglob("*")):
             if not p.is_file():
                 continue
@@ -215,6 +212,18 @@ def freeze_corpus_snapshot(base, roots, dest, label=None):
                 raise ValueError(f"snapshot member escapes dest: {rel}")
             target = dest_abs / rel
             target.relative_to(dest_abs)
+            entries.append((p, st, rel, target))
+        planned.append((r, entries))
+    _ioutil.safe_mkdir(dest_abs)
+    files = []
+    for r, entries in planned:
+        # Create the root dir in the snapshot even when it holds no
+        # files yet: an empty corpus root is still a root, and the
+        # validator requires every recorded root to exist in the
+        # snapshot (an absent empty root failed validation in the
+        # first RC1-C test run).
+        _ioutil.safe_mkdir(dest_abs / r, base=dest_abs)
+        for p, st, rel, target in entries:
             digest = _ioutil.safe_copy_file(p, target, base=dest_abs)
             files.append({
                 "rel": rel,
