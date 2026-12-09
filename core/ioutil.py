@@ -404,27 +404,33 @@ def _txn_leaf_ok(name):
     return isinstance(name, str) and _TXN_LEAF.fullmatch(name) is not None
 
 
-def recover_txn(dir, *, base=None):
-    """Roll a pending `.txn.json` journal in `dir` FORWARD to completion
-    (idempotent: entries already applied are simply rewritten). A
-    corrupt or unverifiable journal fails closed — nothing is changed
-    and the journal is left for manual review. Returns True when a
-    journal was recovered."""
+def check_txn_journal(dir, *, base=None):
+    """Read and validate <dir>/.txn.json without creating or modifying any
+    file (including .lock). Returns None when `dir` or `.txn.json` does not
+    exist, or the validated list of entry dicts. Raises WorkspacePathError
+    if the journal is a symlink, multi-link, non-regular file, or fails
+    JSON/schema/sha256 validation."""
     journal = Path(dir) / _TXN_JOURNAL
-    with _parent(journal, base=base) as (fd, name):
-        try:
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return False
-        _regular(st, name)
-        jfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                      dir_fd=fd)
-        try:
-            _regular(os.fstat(jfd), name)
-            with os.fdopen(os.dup(jfd), 'rb') as f:
-                raw = f.read()
-        finally:
-            os.close(jfd)
+    try:
+        with _parent(journal, base=base) as (fd, name):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            _regular(st, name)
+            try:
+                jfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                              dir_fd=fd)
+            except FileNotFoundError:
+                return None
+            try:
+                _regular(os.fstat(jfd), name)
+                with os.fdopen(os.dup(jfd), 'rb') as f:
+                    raw = f.read()
+            finally:
+                os.close(jfd)
+    except FileNotFoundError:
+        return None
     try:
         doc = json.loads(raw.decode('utf-8'))
         entries = doc["entries"] if doc.get("version") == 1 else None
@@ -439,6 +445,19 @@ def recover_txn(dir, *, base=None):
         raise WorkspacePathError(
             f"unverifiable transaction journal {journal}: state needs "
             f"manual review ({e})") from e
+    return entries
+
+
+def recover_txn(dir, *, base=None):
+    """Roll a pending `.txn.json` journal in `dir` FORWARD to completion
+    (idempotent: entries already applied are simply rewritten). A
+    corrupt or unverifiable journal fails closed — nothing is changed
+    and the journal is left for manual review. Returns True when a
+    journal was recovered."""
+    entries = check_txn_journal(dir, base=base)
+    if entries is None:
+        return False
+    journal = Path(dir) / _TXN_JOURNAL
     for e in entries:
         atomic_write_text(Path(dir) / e["name"], e["text"], base=base)
     safe_unlink(journal, base=base)
@@ -467,6 +486,7 @@ def domain_txn(domain_dir, *, base):
         finally:
             _TXN_STATE[key] = (me, held[1])
         return
+    check_txn_journal(domain_dir, base=base)
     with safe_lock(Path(domain_dir) / ".lock", base=base):
         _TXN_STATE[key] = (me, 1)
         try:

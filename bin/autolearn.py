@@ -88,7 +88,7 @@ from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          LOGS, ADAPTERS, sha256_file, sha256_text, load_json,
                          atomic_write_text, atomic_write_bytes,
                          WorkspacePathError, identifier, workspace_path,
-                         check_write_target, safe_lock, safe_mkdir,
+                         check_write_target, check_txn_journal, safe_lock, safe_mkdir,
                          safe_unlink, domain_txn, safe_stage_dir,
                          import_staged_file, atomic_write_many)
 
@@ -325,6 +325,7 @@ def cmd_create_run(args):
     if run_dir.exists() and not args.force:
         print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
         return 2
+    check_txn_journal(run_dir, base=BASE)
     safe_mkdir(run_dir, base=BASE)
     c = dict(c); c["state"] = "READY"; c["revision"] = c.get("revision", 1)
     ledger = {"run_id": run_id, "contract_id": c["contract_id"],
@@ -1694,7 +1695,7 @@ def cmd_decision_request(args):
     """Write the per-round decision request the driving model answers
     (checkpoint summary, goal coverage, gaps, failures, conflicts,
     resources). No sealed/holdout content is ever included."""
-    run_dir, _, _, _ = _load_run(args.run)
+    run_dir = _run_dir(args.run)
     with domain_txn(run_dir, base=BASE):
         run_dir, contract, ledger, ckpt = _load_run(args.run)
         round_no = args.round if args.round else _next_decision_round(run_dir)
