@@ -133,3 +133,48 @@
 - **持久性：** 断电耐久以文件+目录 fsync 为限。
 - **协议与交付：** b1 验证者的正式审计协议通道（`hatch_gws_cli`）不可用，本报告不声称协议级通过；提交仅存在于本地，无合规的 GitHub 写批准通道——`origin/security-hardening-rc1` 与 PR #1 head 仍为 `df4845c`（`git ls-remote`、`gh pr view` 核实：PR open/draft/unmerged，main `6e4d23e`）；远端干净克隆 + 安装验收未执行。
 - **遗留项：** LICENSE/第三方再分发权与封存盲测缺口（C-01、C-02）按 b1 结论保持开放，不在本轮范围。
+
+## P0-02 b3 续查：线程绑定事务与域多文件写入日志化（未关闭）
+
+续查基线为 `305f2a0`（在 b2 `2f43c8f`/`d0ba2c9` 之上）。P0-02 仍未关闭：本轮为修复侧自验，非独立验收。修复前反例证据为 `INDEPENDENT-VERIFICATION-b2.md`（SHA-256 dd844139…5477642）及 `verify-clean-b2/`；本轮另在 `305f2a0` 干净克隆上以真实子进程 `os._exit(73)` 重放逐入口崩溃矩阵（证据见仓库外 `b3-evidence/`）。
+
+**b2 更正注记：** b2 文中 `domain_txn`“进程内重入计数”实际未绑定线程——非持有线程不经 flock 直接进入，b2 的自验用例只覆盖同线程嵌套；b2/import_pack 的“never a torn mix”表述只对进入域锁的读者成立，无锁读者可见逐条 rename 的中间态；b2 清单为静态枚举，`逐入口` 动态崩溃矩阵本轮才补齐（b2 覆盖的是 import_pack/atomic_write_many 原语层）。细节见下表与本节。
+
+### b3 写入点登记表
+
+| 入口 | 目标路径来源 | 信任边界 | 现有防护 | b3 修复方式 | 对应测试 |
+|---|---|---|---|---|---|
+| `commit_knowledge` | 域 ID；`knowledge.jsonl`、`manifest.json`、`.lock`、`.txn.json` | 域内已有文件不可信 | b2 起 `domain_txn` + 叶预检 | 全部行在锁内读取后查重；知识+manifest 同一 `atomic_write_many` 日志事务；revision = `core.domain.next_revision`（manifest 与全部行 revision 最大值 +1）；重复提交遇旧版撕裂态（行 revision > manifest）时把 manifest 调和到最大行 revision；`.txn.json` 加入预检 | `CrashMatrixTests.test_commit_crash_journal_point`、`test_commit_crash_manifest_point`、`test_commit_duplicate_after_manifest_crash`、`test_legacy_torn_reconcile`、`test_legacy_torn_reconcile_all_rows` |
+| `_link_passed_test_to_base` | 域 ID、步骤项知识 ID；`knowledge.jsonl`、`manifest.json` | 同上 | b2 `domain_txn` | 知识+manifest 同一 `atomic_write_many`；revision 经 `next_revision` | `test_link_crash_journal_point`、`test_link_crash_manifest_point` |
+| `cmd_promote`（VALIDATED 写入） | 域 ID、知识 ID；`knowledge.jsonl`、`manifest.json` | 锁外评估内容可被并发改写 | b2 `domain_txn` 内仅复查存在/zone/revision | `_promote_evaluate` 同一函数锁外仅作前置筛选，锁内对重读内容重做 imported_from/zone/admission（含 rebuild-tests 重试、evidence_verdicts）/冲突判定；只按锁内判定行动，CAS 用锁内 manifest；知识+manifest 同一 `atomic_write_many`，写入的就是锁内已验证的行对象 | `test_promote_crash_journal_point`、`test_promote_crash_manifest_point`、`StaleAdmissionTests.test_row_replaced_under_lock_refused`、`test_imported_from_inserted_under_lock_refused`、`test_legit_promote_still_works` |
+| `cmd_promote`（冲突隔离） | 同上（仅 `knowledge.jsonl`） | 同上 | b2 `domain_txn` | 锁内重判仍为冲突且 zone 非 VALIDATED/QUARANTINED/REVOKED 时置 QUARANTINED，仅知识单文件原子写（单文件不需跨文件事务；manifest revision 不增，与基线一致） | `StaleAdmissionTests`（锁内重判路径）；既有 `DomainCmdTests.test_promote_refusal_paths` |
+| `cmd_regress`（有变更 / 无变更） | 域 ID、时间戳叶 `regress-<stamp>.json` | 同上 | b2 `domain_txn` | 有变更：知识+manifest+regress 报告同一 `atomic_write_many`（报告含 `manifest_revision` 后序列化）；无变更：仅报告单文件原子写 | `test_regress_crash_journal_point`、`test_regress_crash_manifest_point`；无变更路径由既有 `DomainCmdTests.test_regress_legit_and_linked` 覆盖 |
+| `cmd_revoke`（事务 + 报告改写） | 域 ID、命名空间知识 ID、时间戳叶 `revoke-<kid>-<stamp>.json` | 同上；kid 用于叶名 | b2 `domain_txn`；`_TXN_LEAF` 放宽允许 `:`（首字符仍字母数字、无分隔符） | 知识+manifest+报告（`status: regress_pending`、`regress_summary_after_revoke: {status: pending}`）同一 `atomic_write_many`；regress 子进程仍在锁外运行（同一把锁），完成后单文件改写报告为 `status: complete` | `test_revoke_crash_journal_point`、`test_revoke_crash_manifest_point`、`test_revoke_crash_report_rewrite` |
+| `core/kpack.py:import_pack` | 经验证的目标域标识符；三文件日志事务（b2 已建） | 包内容不可信 | b2 `atomic_write_many` | 仅 revision 计算改用 `next_revision`（含既有行与新行） | 既有 `ImportRejectionTests`、`ConcurrentDomainTests`、`test_security_kpack.py` 66 项 |
+| `core/kpack.py:export_pack`（读者） | 域 ID；操作者显式 `--out` | 域目录可为撕裂中间态 | b2 起只读、无锁 | `identifier`/`workspace_path` 先校验 domain_id；域目录存在时在 `domain_txn` 内先前滚日志再读知识+manifest（一致快照）；缺失域不创建 | `test_export_pack_rolls_forward`、`test_export_absent_domain_not_created`、`test_export_pack_bad_domain_id_writes_nowhere` |
+| `cmd_apply`（读者） | 域 ID；只读知识+manifest | 同上 | b2 起只读、无锁 | 域目录存在时 `domain_txn` 内读取（先前滚） | `test_cmd_apply_rolls_forward` |
+| `cmd_finalize` | run ID；`contract/ledger/checkpoint`、events | run 目录内文件不可信 | b2 起 run 锁内写 | `_load_run`+`classify_stop` 移入 run 锁内：判定与写入用同一锁内快照 | 既有 `DomainCmdTests.test_finalize_legit` |
+| `_record_counterexample` | 仅 `knowledge.jsonl` | 同上 | b2 `domain_txn` + 单文件原子写 | 不变（单文件写，登记） | —（无新增） |
+| `cmd_quarantine` | 仅 `knowledge.jsonl` | 同上 | 同上 | 不变（单文件写，登记） | 既有 `DomainCmdTests.test_quarantine_legit_and_linked` |
+| `cmd_publish` | 仅 `manifest.json` | 同上 | 同上 | 不变（单文件写，登记） | 既有 `DomainCmdTests.test_publish_legit` |
+| `domain_txn` / `atomic_write_many`（原语） | `<dir>/.lock`、`.txn.json`、条目叶 | 同进程多线程与协作进程 | b2：flock + 进程全局重入计数 | 重入归属绑定 `threading.get_ident()`：仅持有线程可嵌套或调用 `atomic_write_many`；其他线程经 `safe_lock`（独立 open file description 的 flock）阻塞等待；`_TXN_LEAF` 放宽允许 `:` | `ThreadTxnTests`（test_two_threads_serialized、test_eight_threads_200_increments、test_same_thread_nested_txn_and_many、test_many_from_non_holder_thread_refused） |
+
+### b3 有效保证（只声明这些）
+
+1. 协作线程与协作进程在同一域上通过 `domain_txn` 串行；同线程嵌套合法；非持有线程不能调用 `atomic_write_many`。
+2. 域多文件写入（commit、link、promote、regress、revoke、import_pack）：崩溃发生在日志落盘前 → 全部旧状态；日志落盘后 → 下一次任意 `domain_txn`（含 `export_pack`/`cmd_apply` 读取）前滚到完整新状态。不保证在该“下一次加锁操作”之前无锁读者看不到撕裂。
+3. revision 不重用：`next_revision` 取 manifest 与全部行最大值 +1；重复提交可调和旧版撕裂态。
+4. promote 写入只依据锁内对实际内容重做的 admission/imported_from/冲突判定。
+5. 只针对 `os._exit` 进程退出注入；未做真实断电/存储故障；耐久性以 fsync 为限。恢复过程中 I/O 失败可能留下部分新文件与日志，需再次恢复；畸形日志 fail-closed 需人工处理（沿用 b2 边界）。
+
+### b3 单文件写登记与偏差
+
+- 单文件写（不需跨文件事务，登记即可）：`_record_counterexample`、`cmd_quarantine`、promote 冲突隔离分支、`cmd_publish`、regress 无变更时报告、`cmd_audit`/`cmd_compare`/`cmd_retest_pack` 报告。这些单知识写不增 manifest revision（与基线相同）。
+- 偏差：`cmd_promote` 未把 `.txn.json` 加入预检（既有 `test_promote_refusal_paths` 要求硬链接 `.txn.json` 时拒绝路径仍返回其判定；日志叶在真正进入事务时由 `recover_txn`/`atomic_write_text` 校验）；`_TXN_LEAF` 放宽允许 `:`；commit 由追加改为整文件替换（日志含完整知识文本，IO 约翻倍）。
+- 不在本轮范围：同 UID 锁替换、内核级挂载/目录迁移/新增硬链接竞态、promote 依赖的 runs/seeds 跨命名空间读取（B-15）、GP-002 正式审计、远端干净克隆/安装验收（无合规推送通道，未执行）。
+
+### b3 证据（仓库外 `~/workspace/autolearn/security-audit-work/b3-evidence/`）
+
+- 新测试 `tests/test_txn_b3.py` 25 项：修复后 25 OK（`suite-test_txn_b3.log`）；在 `305f2a0` 克隆上 22 失败 / 3 通过（`baseline-test_txn_b3.log`；通过项为同线程嵌套、合法晋升、不存在域不被创建——行为本就未变）。
+- `crash-matrix.json`（`crash_matrix.py`/`cm_child.py` 生成）：fixed 11/11 PASS。baseline：manifest 写入点 5 个操作均撕裂（commit 行 [1,2]/manifest 1；link/promote/regress/revoke 知识已变而 manifest 未增，regress/revoke 无报告）；`.txn.json` 注入点在基线上不可达——基线不写日志，注入未触发（`injection_reached=false`，操作正常完成；早期记录中该格子的 exit 1 是驱动脚本收尾缺陷：op 完成后落入 unknown-op 分支，非基线行为，已修正），其“FAIL: no journal protection”含义是“基线没有日志保护”，不是该点发生撕裂；revoke 报告改写点在基线上无 pending 报告。
+- 旧套件：`test_safe_writes` 15 OK；`test_security_kpack` 66/0；`test_safe_writes_b2` 37 OK；`test_legacy_import_b2` 6 OK；`test_rc1a_fix2`（first-run 前置 runner，en_US.UTF-8）14/0。旧测试未改。

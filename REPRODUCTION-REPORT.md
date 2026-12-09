@@ -35,3 +35,10 @@
 - **无害构造验证：** `tests/test_safe_writes_b2.py` 在临时目录中注入日志写入后、首条替换后、日志删除前三个崩溃点，下一域操作前滚至一致态；损坏/链接日志拒改文件并留待复核；四个进程混合 `import_pack` 与 `commit_knowledge` 后修订数==成功操作数、无 `.txn.json`/`.autolearn-*` 残留。pdftotext/yt-dlp/ffmpeg 均由替身模拟；写符号链接产物的恶意替身被拒。拒绝判断为哨兵字节+哈希+元数据与目录清单不变，不单看退出码。
 - **旧格式包：** `tests/test_legacy_import_b2.py` 用无害自造 ZIP 验证 format_version<1/缺失拒绝、`VALIDATED` 降为 `CANDIDATE`、路径样式种子/知识 ID 与越界成员名拒绝、`seeds/`、`runs/` 零写入、包内容绝不按成员名落地。
 - **未覆盖：** 未重放越界写入；未测真实断电、竞态目录迁移、同 UID 恶意对等进程、第三方工具自身沙箱。修复侧验证不是 Muse 独立验收。
+
+## P0-02 b3 续查证据
+
+- **修复前行为：** 引用独立验证目录 `INDEPENDENT-VERIFICATION-b2.md`（SHA-256 dd844139…5477642）及 `verify-clean-b2/`；本轮另在 `305f2a0` 干净克隆（`git clone --no-local` + detached checkout，目录 `b3-evidence/baseline-305f2a0/`）上复制 `tests/test_txn_b3.py` 原样运行：25 项中 22 失败 / 3 通过（`baseline-test_txn_b3.log`），未改测试断言。通过项为同线程嵌套事务、合法晋升、不存在域不被创建——这些行为在基线上本就成立。
+- **逐入口崩溃矩阵：** `b3-evidence/crash_matrix.py`（生成 `cm_child.py`）以真实子进程包裹 `core.ioutil.atomic_write_text`、在指定叶写入点 `os._exit(73)`，对 commit/_link_passed_test_to_base/promote/regress/revoke（外加 revoke 报告改写点）× {.txn.json, manifest.json} 逐一复现，结果写入 `crash-matrix.json`。baseline：manifest 点全部撕裂（知识已变、manifest revision 未增、regress/revoke 无报告）；`.txn.json` 点注入不可达（基线无日志，`injection_reached=false`，op 正常完成 exit 0；早前记录中的 exit 1 为驱动脚本收尾缺陷，非基线行为）。fixed：11/11 PASS，崩溃在日志落盘前留全部旧状态、落盘后下一域操作前滚至完整新状态。
+- **无害构造验证：** `tests/test_txn_b3.py` 全部使用临时目录与无害夹具（计数器文件、无证据声称、合成 FACT 双源单位、手工撕裂行）；线程用例带 join 超时，失败即失败不挂起；锁内换行钩子只改写 `knowledge.jsonl` 行内容。未重放任何越界写入。
+- **未覆盖：** 未测真实断电、竞态目录迁移、同 UID 恶意对等进程、runs/seeds 跨命名空间一致性（B-15）、真实长任务/付费动作。修复侧验证不是 Muse 独立验收。

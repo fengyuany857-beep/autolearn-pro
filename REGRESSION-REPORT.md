@@ -40,3 +40,12 @@
 - 以下旧套件失败在修复前后逐项相同，属环境性（缺 `blind/sealed`、`release/` 路径、first-run 门禁、网络），**不构成双向证据**：`test_immunity_r4`、`test_r5`、`test_r6a`、`test_r8b`、`test_rc1d`、`test_runtime_r4`（门禁拒绝）；`test_r8a`、`test_rc1v_fix`、`test_rc1gate`、`test_rc1a`（缺 sealed/release 资产）；`test_rc1b`（fixture FileNotFoundError）；`test_rc1c` 2 失败；`test_rc1f` 14/15；`test_rc1f_fix` 4 失败；`test_r6_c1` 7 失败；`test_rc1a_fix` 13 通过 10 门禁失败。`test_r7a`、`test_r7b`、`test_remediation` 通过（remediation 曾因 first-run 网络验证超时出现一次性 flake，复跑全过）。
 - `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
 - 未在旧提交上重放越界写入；拒绝断言以哨兵+清单快照为准，非仅退出码。
+
+## b3 防御回归（修复侧，仍非独立验收）
+
+- `python3 tests/test_txn_b3.py`：25/25 通过（新增；线程串行化与重入归属、非持有线程 atomic_write_many 拒绝、逐入口崩溃矩阵、撕裂态调和、锁内 admission 重判、加锁读者前滚、非法域 ID 零写入）。
+- `python3 tests/test_safe_writes.py`：15/15；`python3 tests/test_security_kpack.py`：66 通过 0 失败；`python3 tests/test_safe_writes_b2.py`：37/37；`python3 tests/test_legacy_import_b2.py`：6/6。
+- `tests/test_rc1a_fix2.py`：经外部 runner（`b3-evidence/legacy-initialized.py`，复制自 `verify-clean-b2` 并仅改根路径指向本仓库；LC_ALL/LANG=en_US.UTF-8）为 14 通过 0 失败。
+- 基线对照：`305f2a0` 干净克隆上同一份 `test_txn_b3.py` 为 22 失败 / 3 通过（`baseline-test_txn_b3.log`）。
+- `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
+- 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。

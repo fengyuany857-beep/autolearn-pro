@@ -26,3 +26,12 @@
 - `import_pack` 的知识/证据/manifest 三文件在域锁内日志化提交；本地 commit、反例/通过记录回写及 promote/quarantine/revoke/regress/publish/finalize 全部进入域事务，读在锁内重读、校验留在锁前（拒绝零工件）。
 - 残余清单收敛：ingest 第三方输出入暂存只导入单链接普通文件产物；bootstrap/export_pack/freeze_corpus_snapshot/intent/doctor --out/grade_* json_out/check_score/开发资产脚本/check_isolation/run.sh heredoc 全部接入受管层；`$TRACE` 重定向、`mkdtemp`/`rmtree`、Doctor `TemporaryDirectory` 探测分类为独占临时目录保留。顺带修复 `bin/doctor.py` `main()` 中 `write_explicit_text` 的 NameError。
 - 回归：`test_safe_writes` 15/15、`test_security_kpack` 66/66、新增 `test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6；其余旧套件失败与修复前逐项相同（环境性，非证据）。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行，远端 head 仍为 `df4845c`。
+
+## P0-02 b3 线程绑定域事务与多文件写入日志化
+
+- `core/ioutil.py`：`domain_txn` 重入归属绑定 `threading.get_ident()`（非持有线程经 `safe_lock` 阻塞，`atomic_write_many` 对非持有线程拒绝）；`_TXN_LEAF` 放宽允许 `:`（命名空间知识 id 用于 revoke 报告叶名，首字符仍字母数字）。
+- `bin/autolearn.py`：`commit_knowledge`、`_link_passed_test_to_base`、`cmd_regress`（有变更时含报告）、`cmd_revoke`（事务内含 pending 报告，锁外 regress 子进程后改写为 complete）、`cmd_promote`（VALIDATED 写入）全部经 `atomic_write_many` 日志化提交；revision 统一经 `core.domain.next_revision`（manifest 与全部行 revision 最大值 +1），重复提交可调和旧版撕裂态。
+- `cmd_promote`：`_promote_evaluate` 把 imported_from/zone/admission（含 rebuild-tests 重试、evidence_verdicts）/冲突判定收敛为同一函数，锁外仅前置筛选、锁内对重读内容全量重判，只按锁内判定行动。
+- 加锁读者：`export_pack` 与 `cmd_apply` 在域目录存在时于 `domain_txn` 内读取（先前滚日志，一致快照）；`export_pack` 先校验 domain_id，缺失域不创建。其余读者保持无锁，只保证单文件 rename 原子。
+- `cmd_finalize`：`_load_run`+`classify_stop` 移入 run 锁内。
+- 回归：`test_txn_b3` 25/25；`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（runner）14/0；`305f2a0` 基线克隆上 `test_txn_b3` 22 失败 / 3 通过。P0-02 不关闭：修复侧验证非独立验收，远端验收未执行。
