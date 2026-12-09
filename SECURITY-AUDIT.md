@@ -193,7 +193,7 @@ b7ab78b 时 `cmd_promote` 锁外 `_promote_evaluate` 的 duplicate 分支与 `cm
 
 1. **重复成功（无需恢复）：** 单位已 VALIDATED/REVOKED 且无 pending 日志：`duplicate:true, recovered_journal:false`，零写入。
 2. **重试完成日志恢复：** 重试的 `domain_txn` 前滚了崩溃事务（`recovered_journal:true`），之后 manifest=日志化 revision、无 `.txn.json`。这只完成域事务。
-3. **revoke 回归后完成：** 只有未崩溃的原始 revoke 到达此态——它在锁外运行 regress 子进程并把报告改写为 `status: complete`。重复 revoke 不运行 regress、不改写报告，只列出该 id 的 `regress_pending` 报告（`pending_reports`、`regress_status:"pending"`）；报告保留 `regress_pending` 作为“回归摘要从未捕获”的审计记录。操作者可运行 `autolearn regress --domain <d>` 重新校验，但那写自己的 regress 报告、不翻转 revoke 报告。未变的静态限制：原始 revoke 置 `complete` 时不检查 regress 子进程返回码。[STATIC]
+3. **revoke 回归后完成：** 只有未崩溃的原始 revoke 到达此态——它在锁外运行 regress 子进程并把报告改写为 `status: complete`。重复 revoke 不运行 regress、不改写报告，只列出该 id 的 `regress_pending` 报告（`pending_reports`、`regress_status:"pending"`）；报告保留 `regress_pending` 作为“回归摘要从未捕获”的审计记录。操作者可运行 `autolearn regress --domain <d>` 重新校验，但那写自己的 regress 报告、不翻转 revoke 报告。（b5 更正：原 b4 静态限制“不检查 regress 子进程返回码”已在 b5 修复为 B-17，见下方 P0-02 b5 续修，失败/被拒绝时改写为 `status: regress_failed` 并返回非零。）
 
 ### b4 写入点登记表（promote/revoke 行更新）
 
@@ -208,6 +208,7 @@ b7ab78b 时 `cmd_promote` 锁外 `_promote_evaluate` 的 duplicate 分支与 `cm
 |---|---|---|---|---|
 | `bin/doctor.py` ~L195-197 `probe.pdf` write_bytes（及 pdftotext 的 probe.txt） | `tempfile.TemporaryDirectory(prefix="doctor-paper-")` | 系统临时目录，独占 mkdtemp 0700 | 独占随机目录名；非受管命名空间路径 | 未迁移；独占临时根内的普通写 |
 | `bin/doctor.py` ~L226、~L275 媒体/视频探测 | TemporaryDirectory doctor-media-/doctor-video- | 同上 | 同上 | 未迁移 |
+| `bin/doctor.py` ~L308 `base.mkdir(parents=True, exist_ok=True)` | `BASE.resolve()` 工作区基目录 | 工作区根 | 前两行对 `runs`/`domains` 做 `workspace_path` 校验，但 `base.mkdir` 仍是直接基目录创建动作 | 登记为基目录创建写点，不仅归入临时目录边界 |
 | `bin/doctor.py` ~L309-325 工作区内 `.doctor-` 探测目录 | TemporaryDirectory(dir=base) | 工作区 | `atomic_write_text`（base=探测目录） | 独占临时目录内的受管写 |
 | `core/hostcap.py` ~L101、`core/firstrun.py` ~L461 | 工作区内 TemporaryDirectory | 工作区 | 独占目录；不 rmtree 既有路径 | 登记 |
 | `bin/check_isolation.py` ~L262 `dummy-answers.json` write_text | `tempfile.TemporaryDirectory(prefix="r5-grader-")` | 系统临时 | 独占 mkdtemp | 未迁移 |
@@ -227,7 +228,7 @@ run 写入方与锁：`create_run`（contract/ledger/checkpoint 三个独立原�
 | R2 | 预算多计一步（保守：更早终止） | ledger 已存、检查点未存间死亡，再经 R1 | `ledger.used.steps` > `checkpoint.step_index`（无撕裂时两者相等：普通与 cost-gate 步均 +1） |
 | R3 | 预算少计（首次执行的 steps/calls/executor_s 丢失） | 适配器已跑、ledger 未存间死亡，R1 重跑只计一次 | ledger 单独不可见；`recovered` 事件意味着计数器每次崩溃最多少计一次执行 |
 | R4 | run 的 `knowledge_committed` 永久缺一个已在域中的单位 | commit_knowledge 域事务后、检查点保存前死亡；重执行时 commit 为 `duplicate` 且按 R5 规则不追加 | 有 run 创建但不在 `knowledge_committed` 的域行；finalize/report 的 goal 覆盖可能低报 |
-| R5 | 审计缺口：状态变更已持久化但缺其事件 | 保存与随后的 `log_event` 追加之间死亡（事件总在保存之后） | len(completed_steps) > `step`+`cost_gate_refused` 事件数 |
+| R5 | 审计缺口：状态变更已持久化但缺其事件 | b4 时 `checkpoint.json` 保存与随后的 `step`/`cost_gate_refused` 事件追加之间死亡（注：`commit_duplicate`、`commit_refused`、`knowledge_id_namespaced`、`test_linked_to_base` 等事件在最终保存前即写入，本项仅指 `step` 与 `cost_gate_refused` 两类事件；b5 已将此两类事件纳入 `_save_run_txn` 联合日志） | len(completed_steps) > `step`+`cost_gate_refused` 事件数 |
 | R6 | 丢失更新：并发写者覆盖更新的 checkpoint/ledger（丢失 enqueue、丢失已完成步、cost-gate 对写回滚 ledger、in-flight step 覆盖 cancel 态） | 同一 run 上同时两个命令，如 run-loop 或另一 step 活跃时手动 step/enqueue/expand/cancel；单个 run-loop 顺序驱动其子进程不自竞 | step_index/ledger 不符、队列项缺失，或 `cancelled` 标记存在而检查点称 ACTIVE（标记仍阻止下一 step） |
 | R7 | decisions.jsonl 有记录而无 DECISIONS.md 条目（或只有标题） | 两个追加之间死亡 | jsonl 行数 ≠ `## Round` 标题数 |
 | R8 | 陈旧 lease.json | step 期间死亡 | 由 pid 活性检查处理；pid 复用可在过期（600 s）前阻塞 stepping |
@@ -236,7 +237,7 @@ run 写入方与锁：`create_run`（contract/ledger/checkpoint 三个独立原�
 
 ### B-14 读者边界（b4 措辞确认，无快照机制）
 
-保证仅单文件原子替换；无版本快照或原子指针，也不声明。锁内域读者（先前滚日志再一致读知识+manifest）：export_pack（域目录存在时）、cmd_apply、及 commit/link/promote/quarantine/regress/revoke/import/counterexample/publish 的锁内重读。无锁域读者（atomic_write_many 期间可见 `[new,old]`，或崩溃后至下一 domain_txn 前的撕裂态）：cmd_knowledge、cmd_status、cmd_expand、cmd_audit、cmd_retest_pack、cmd_report、decision.load_committed_units、cmd_step 的实践 id 命名读、promote/revoke/quarantine 的锁前拒绝筛选、及任何外部工具。跨命名空间：即使锁内读者也不快照 runs/ 或 seeds/——promote admission 用的 `_passed_step_index`/`_seed_index` 无 run 锁读 run 检查点与种子；export 的知识+manifest 快照不是 runs/seeds 或整包证据的快照。取锁可创建 `.lock` 并前滚 pending 日志：“export 不写域”指不加自身内容，不指文件系统未触。
+保证仅单文件原子替换；无版本快照或原子指针，也不声明。锁内域读者（先前滚日志再一致读知识+manifest）：export_pack（域目录存在时）、cmd_apply、及 commit/link/promote/quarantine/regress/revoke/import/counterexample/publish 的锁内重读。无锁内置域读者（b5 逐项核对补全；atomic_write_many 期间可见 `[new,old]`，或崩溃后至下一 domain_txn 前的撕裂态）：cmd_knowledge、cmd_expand（域前置依赖扫描）、cmd_audit、cmd_retest_pack、cmd_report（经 decision.load_committed_units）、decision.load_committed_units、cmd_step 的实践 id 命名读、promote/revoke/quarantine 的锁前拒绝筛选、`core/kpack.import_pack` 域锁前 `_read_manifest`（按 `expected_revision` 提前拒绝）、`core/domain.load_adapter`（无锁读 `manifest.json` 决定 stock 适配器 hint）、`adapters/generic_research._package_units` 与 `adapters/jrpg_orchestration._package_units`（无域锁读 `knowledge.jsonl`，经 eval/compare/评分可达）、`core/kpack.imported_passed_steps`（无锁读 `knowledge.jsonl`，可由 audit/retest-pack 调用），及外部工具。（b5 更正：`cmd_status` 读取 `runs/<id>` 的 contract/ledger/checkpoint/events，属于 B-15 无锁 run 读者，不列为直接无锁域读者。）跨命名空间：即使锁内读者也不快照 runs/ 或 seeds/——promote admission 用的 `_passed_step_index`/`_seed_index` 无 run 锁读 run 检查点与种子；export 的知识+manifest 快照不是 runs/seeds 或整包证据的快照；空域 `export_pack` 成功导出空包且不创建缺失域目录。取锁可创建 `.lock` 并前滚 pending 日志：“export 不写域”指不加自身内容，不指文件系统未触。
 
 ### b4 拒绝证据登记
 
@@ -251,4 +252,51 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 
 ### b4 不在本轮范围（不变，不声称已修）
 
-同 UID 攻击者（锁替换、挂载/目录迁移、检查后新增硬链接）——应用层设计无法抵抗，不声称消除全部 TOCTOU；GP-002 正式审计（加载通道只对 Muse 主代理存在，不由 Devin 执行，非修复缺口）；远端克隆/安装验收（无合规 GitHub 写批准通道，未推送任何东西）。run 级跨文件一致性按上文 B-15 处置为 BOUNDED 残余。
+同 UID 攻击者（锁替换、挂载/目录迁移、检查后新增硬链接）——应用层设计无法抵抗，不声称消除全部 TOCTOU；GP-002 正式审计（加载通道只对 Muse 主代理存在，不由 Devin 执行，非修复缺口）；远端克隆/安装验收（无合规 GitHub 写批准通道，未推送任何东西）。run 级跨文件一致性见下方 b5 续修。
+
+## P0-02 b5 续修（revoke complete 语义、B-15 事务化、B-14/文档准确化与 b2 全树拒绝证据）
+
+### 必修缺口一：B-17 `cmd_revoke` 的 `complete` 语义（已修，待独立复核）
+
+- **问题根因**：b4 独立复验（`INDEPENDENT-VERIFICATION-b4.md` §2、§4、§9）动态确认：未初始化工作区中真实 `regress` 子进程被 first-run 门禁以 rc 2 拒绝，但 `bin/autolearn.py:2478–2488` 未检查 `reg.returncode` 与 `summary` 合法性，仍把报告写成 `status: "complete"` 并返回 rc 0。
+- **b5 修复**：`cmd_revoke` 现在严格检查 `reg.returncode == 0` 且 stdout 解析为 JSON dict 且 `summary` 不含 `"error"` 且 `validated`/`kept`/`demoted` 均为整数（非 bool），同时捕获子进程异常/超时。明确分离三种报告状态：
+  1. **`complete`（regress 完成）**：仅当 `reg.returncode == 0` 且 summary 有效时写入 `status: "complete"`、`regress_returncode: 0`，返回 `ok: true`、rc `0`。
+  2. **`regress_pending`（regress 未跑）**：随域撤回事务原子落盘；若在 regress 完成前崩溃则保留 `regress_pending`，重复 revoke 只报告状态（`pending_reports`、`regress_status: "pending"`），不重跑 regress、不改写报告。
+  3. **`regress_failed`（regress 失败或被拒绝）**：first-run 门禁拒绝（rc 2）、非零退出、超时或畸形/错误 summary 时，域撤回本身已原子提交，但报告改写为 `status: "regress_failed"`、`regress_returncode` 与错误摘要，输出 `ok: false` 并返回非零退出码（透传 `reg_rc`，否则 1）。重复 revoke 区分 `failed_reports` 与 `regress_status: "failed"`，不重跑、不改写。
+- **对应回归**：`tests/test_txn_b5.py::RevokeCompleteSemanticsTests`（未初始化工作区 first-run 拒绝 rc 2 + `regress_failed` + 哨兵不变；失败后重复 revoke 全树不变；畸形/错误/非零 regress 均 `regress_failed`；manifest 崩溃重试保留 `regress_pending`；真实 first-run 初始化对照 rc 0 + `complete` + `{validated:0,kept:0,demoted:0}`）。`tests/test_txn_b4.py` 中 4 个期望 `complete` 的 revoke 用例补齐真实 first-run 前置（未改任何测试期望）。
+
+### 必修缺口二：文档准确性逐项核对与修正（7 项全部核对源码并修正）
+
+1. **`FINDINGS.json` B-15 锁描述矛盾**：b4 `FINDINGS.json` 误写 `Only cmd_finalize holds the run lock`，与 `bin/autolearn.py` 中 `cmd_step` 主体持 `run_dir/.lock` 矛盾；已在 `FINDINGS.json` 更正并在全文档统一。
+2. **`LIMITATIONS.md` §16 恢复指引精确化**：不再写“任意域命令跑一次即可恢复”，改为明列会进入 `domain_txn` 前滚恢复的入口（既有域的 `export-pack`、`apply`、`commit`、`regress`、`import-pack`、`publish` 及未锁前拒绝的 `promote`/`revoke`/`quarantine`）与不会触发恢复的入口（`knowledge`、`audit`、`retest-pack`、`expand`、`report` 及锁前拒绝的 `promote`/`revoke`/`quarantine`）。
+3. **`cmd_status` 分类更正**：`cmd_status` 读 `runs/<id>` 下 `contract.json`/`ledger.json`/`checkpoint.json`/`events.jsonl`，不直接读域知识/manifest，归入 B-15 无锁 run 读者，不再列为无锁域读者。
+4. **B-14 无锁内置域读者补全**（逐项核对源码）：补入 `core/kpack.import_pack`（域锁前 `_read_manifest` 按 `expected_revision` 提前拒绝）、`core/domain.load_adapter`（无锁读 `manifest.json` 决定 stock 适配器 hint）、`adapters/generic_research._package_units` 与 `adapters/jrpg_orchestration._package_units`（无域锁读 `knowledge.jsonl`，经 eval/compare/评分可达）、`core/kpack.imported_passed_steps`（无锁读 `knowledge.jsonl`，可由 audit/retest-pack 调用）。
+5. **R5 泛化措辞收窄**：删去“事件总在保存之后”的泛化表述，明确 `commit_duplicate`、`commit_refused`、`knowledge_id_namespaced`、`test_linked_to_base` 等事件在最终保存前即写入，R5 仅对应 `step` 与 `cost_gate_refused` 两类事件（且 b5 已将其纳入 `_save_run_txn` 联合日志）。
+6. **空域 export 措辞与 docstring 修正**：无域 `export_pack` 实际成功导出空包（写入显式输出路径），不是拒绝；已修正 `tests/test_txn_b4.py::test_export_absent_domain_not_created` docstring 与各文档措辞，保护结论严格限定为“未创建缺失域目录”。
+7. **`bin/doctor.py:308` 基目录创建登记**：已在上方写入点表补明 `base.mkdir(parents=True, exist_ok=True)` 为工作区基目录创建动作。
+
+### B-15 收口：run 级多文件写纳入 `domain_txn` 与联合日志（已修单 run 目录内写入，明确跨命名空间残余）
+
+- **b5 代码改动**：
+  - `bin/autolearn.py` 新增 `_save_run_txn(run_dir, *, ledger, ckpt, events, extra)`（在 `domain_txn(run_dir, base=BASE)` 内经 `atomic_write_many` 联合日志提交 `<run_dir>/.txn.json`）。
+  - 所有 run 写入方统一获取 `domain_txn(run_dir, base=BASE)`：`cmd_step`（前奏+主体+异常处理全程持锁，normal 与 cost-gate 均联合提交 `ledger.json`+`checkpoint.json`+`events.jsonl`）、`cmd_enqueue`（`checkpoint.json`+`events.jsonl`）、`cmd_cancel`（`cancelled`+`checkpoint.json`+`events.jsonl`）、`cmd_expand`（可选 `backlog.md`+`checkpoint.json`+`events.jsonl`）、`_apply_proposal`（锁内重读+联合提交）、`cmd_finalize`（联合提交 `checkpoint.json`+`events.jsonl`）、`cmd_run_loop`（各检查点更新持锁并在派发子进程前释放）。
+  - `core/decision.py::append_decision` 改用 `domain_txn(run_dir, base=_io.BASE)` 与 `atomic_write_many` 联合提交 `decisions.jsonl` + `DECISIONS.md`（通过 `_read_regular` 校验读取，不再使用单独 `.decisions.lock` 分别追加）。
+- **已关闭风险**：R2（ledger 与 checkpoint 撕裂导致预算多计）、R5（`step`/`cost_gate_refused` 事件丢失）、R6（协作 run 写入方并发丢失更新）、R7（`decisions.jsonl` 与 `DECISIONS.md` 不一致）。
+- **仍未修的具体残余与察觉方式**（单目录日志无法跨越外部副作用或双命名空间锁；未声称任何风险所有人已签署接受）：
+  - **R1 / R3**：适配器已执行（可有外部副作用）至最终 `_save_run_txn` 之间崩溃时，下一 step 重排 `in_progress`（至少一次语义），并可能少计该次崩溃执行；察觉方式：`events.jsonl` 出现 `recovered` 事件（若首次已提交域知识则重试出现 `commit_duplicate`）。
+  - **R4**：`commit_knowledge`（`domains/<d>/.lock`）完成后、run 检查点提交（`runs/<r>/.lock`）前崩溃，重试判 duplicate 时不补记 `knowledge_committed`；察觉方式：比对域知识行与 `checkpoint.knowledge_committed`。
+  - **R8**：`lease.json` PID 复用在 600 s 过期前可拒绝新 step（协作活进程现同时受 `run_dir/.lock` 串行化）。
+  - **无锁 run 读者**：`cmd_status`、`_passed_step_index` 仍无 run 锁，仅保证单文件原子替换。
+
+### b5 写入点登记表（新增/变更入口）
+
+| 入口 | 目标路径来源 | 信任边界 | b5 修复方式 | 对应测试 |
+|---|---|---|---|---|
+| `bin/autolearn.py::cmd_revoke` | `revoke-<kid>-<stamp>.json` | regress 子进程可能被门禁拒绝或失败 | 检查 `reg.returncode == 0` 与有效整数 summary；失败写 `status: "regress_failed"` 并返回非零 | `RevokeCompleteSemanticsTests`（4 项） |
+| `bin/autolearn.py::cmd_step` / `cmd_enqueue` / `cmd_cancel` / `cmd_expand` / `_apply_proposal` / `cmd_finalize` / `cmd_run_loop` | `runs/<id>/{ledger.json,checkpoint.json,events.jsonl,cancelled,backlog.md,.txn.json,.lock}` | 多文件顺序写与锁外并发覆写 | 统一 `domain_txn(run_dir, base=BASE)` + `_save_run_txn`（`atomic_write_many`） | `RunTransactionTests`（6 项） |
+| `core/decision.py::append_decision` | `runs/<id>/{decisions.jsonl,DECISIONS.md,.txn.json,.lock}` | 双文件顺序追加撕裂 | 改用 `domain_txn(run_dir)` + `_read_regular` + `atomic_write_many` 联合提交 | `RunTransactionTests.test_decision_crash_between_jsonl_and_md_rolls_forward`、`test_run_poisoned_journal_fails_closed_full_snapshot` |
+| `core/transfer.py::freeze_corpus_snapshot` | 快照目标目录 `dest_abs` | 源含符号/硬链接时先建目录后拒绝留下残留 | `safe_mkdir(dest_abs)` 前预检全部源根与单链接普通文件，拒绝时零工件 | `B2FullTreeRefusalTests.test_b2_stage_and_explicit_and_transfer_refusals_full_snapshot` |
+
+### b2 拒绝证据全树快照升级
+
+`tests/test_txn_b5.py::B2FullTreeRefusalTests` 以与 `test_txn_b4.py` 同口径的 `tree_snapshot(self.root)`（递归 lstat 全部条目的类型、SHA-256、size、mode、mtime_ns、ino、nlink、链接目标）重跑全部 b2 拒绝类别：`atomic_write_many` 锁外/非法叶名、损坏/链接 `.txn.json`、`import_pack` 链接叶/符号链接域目录/revision 冲突/坏包、`commit`/`quarantine`/`revoke`/`regress`/`promote` 拒绝、`import_staged_file`、`write_explicit_text/bytes`、`export_pack` 链接输出、`safe_copy_file`、`freeze_corpus_snapshot`（并顺带修复其拒绝前先建目标目录的残留工件问题）、`doctor --out` 链接目标。原 `tests/test_safe_writes_b2.py`（37 项）未作改动。

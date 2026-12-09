@@ -49,4 +49,14 @@
 - **b4 修复差异：** `git diff b7ab78bb18c66839bfc9288a472812da266d1004 HEAD`。`core/ioutil.py` 的 `domain_txn` yield 本次获取是否前滚了日志；`cmd_promote` 锁前筛选只短路拒绝，重复落入 `domain_txn` 前滚后锁内重判；`cmd_revoke` 删除锁外 REVOKED 提前返回，锁内重复分支只报告状态（锁内 revision、`recovered_journal`、按既有叶名规则 no-follow 读取的 `pending_reports`/`unreadable_reports`/`regress_status`），不跑 regress、不改写报告；毒化/不可验证日志上的重复 promote 改为 `WorkspacePathError` fail-closed（重复 revoke 在基线已由锁前 `check_write_target` 拒绝）。锁前拒绝不变（rc 2、零写入、可按恢复前状态判定——登记的边界，非成功声明）。
 - **三态区分：** 重复成功（`recovered_journal:false`，零写入）≠ 重试完成日志恢复（`recovered_journal:true`，仅完成域事务）≠ revoke 回归后完成（只有原始 revoke 在锁外跑 regress 并把报告改写 `complete`；重复 revoke 列出 `regress_pending` 报告而不翻转它；原始 revoke 置 `complete` 不检查 regress 子进程返回码——未变静态限制）。操作者可运行 `autolearn regress --domain <d>` 重新校验，但其写自己的 regress 报告。
 - **无害构造验证：** `tests/test_txn_b4.py` 全部使用临时目录与无害夹具；崩溃注入只在受管写点 `os._exit(73)`；拒绝断言为整棵工作区+哨兵的递归 lstat 快照（类型/sha256/size/mode/mtime_ns/ino/nlink/链接目标）完全相等，非仅退出码；b2 拒绝用例未升级，保留哨兵 `_snap`/目录 `_listing` 证据形式并登记。
-- **未覆盖：** 未测真实断电、竞态目录迁移、同 UID 恶意对等进程、run 级跨文件一致性（B-15 按 BOUNDED 残余登记，含 R1–R8 不一致表与用户指引，见 `SECURITY-AUDIT.md`；b4 不改代码）、runs/seeds 跨命名空间读取（B-14 读者边界）、真实长任务/付费动作。修复侧验证不是 Muse 独立验收。
+- **未覆盖：** 未测真实断电、竞态目录迁移、同 UID 恶意对等进程、run 级跨文件一致性（b4 时 B-15 按 BOUNDED 残余登记；b5 已将单 run 目录多文件写纳入事务，见下）、runs/seeds 跨命名空间读取（B-14 读者边界）、真实长任务/付费动作。修复侧验证不是 Muse 独立验收。
+
+## P0-02 b5 续查证据
+
+- **修复前行为（以独立复验 b4 为准，未重放旧漏洞）：** `INDEPENDENT-VERIFICATION-b4.md` §2、§4、§9 与 `verify-clean-b4/` 动态确认：未初始化工作区中 `cmd_revoke` 的真实 `regress` 子进程被 first-run 门禁以 rc 2 拒绝，但 `cmd_revoke` 未检查返回码仍写 `status: "complete"` 并返回 rc 0。b4 同时确认 B-15 单 run 目录多文件写未事务化、b2 拒绝用例未升级全树快照，以及 7 项文档准确性错误。
+- **b5 修复差异：**
+  - `bin/autolearn.py::cmd_revoke`：校验 `regress` 子进程 `returncode == 0` 与有效整数 summary；失败/被拒绝时写 `status: "regress_failed"`、`regress_returncode`、错误摘要并返回非零 rc；重复 revoke 区分 `pending_reports`/`failed_reports`/`unreadable_reports` 与 `regress_status`。
+  - `bin/autolearn.py` + `core/decision.py`（B-15）：所有 run 写入方统一 `domain_txn(run_dir, base=BASE)`，多文件写入（`ledger+checkpoint+events`、`cancelled+checkpoint+events`、`backlog+checkpoint+events`、`decisions.jsonl+DECISIONS.md`）统一走 `atomic_write_many` 日志化提交。
+  - `core/transfer.py::freeze_corpus_snapshot`：全树拒绝快照升级时发现其拒绝前已创建目标目录，补齐预检使拒绝零工件。
+- **无害构造与崩溃/并发注入证据：** `tests/test_txn_b5.py`（14 项）使用全新临时目录与无害哨兵，覆盖：未初始化 revoke 遭 first-run 拒绝（rc 2、`regress_failed`、哨兵不变）、失败后重复 revoke 全树不变、畸形/错误/非零 regress、manifest 崩溃（exit 73）重试保留 `regress_pending`、真实 first-run 初始化对照（rc 0、`complete`）；`cmd_step`（cost-gate/normal）、`cmd_cancel`、`append_decision` 崩溃点（exit 73）后下一操作前滚收敛、12 线程并发 `cmd_enqueue` 零丢失、毒化 run `.txn.json` 全树不变；全部 b2 拒绝类别的全树 lstat+SHA-256 快照验证。
+- **仍未覆盖：** 真实断电、存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 跨命名空间/外部副作用残余（R1/R3/R4/R8）、B-14 无锁读者快照、远端克隆/安装验收（无推送审批通道）、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。

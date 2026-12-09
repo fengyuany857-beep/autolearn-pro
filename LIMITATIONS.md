@@ -363,54 +363,24 @@ C group + coordinator re-run 2026-12-08 — see `CHANGELOG.md`
    authorization (fees, data scope, external actions still need their
    own authorization, as before).
 
-## 16. Duplicate promote/revoke, crash recovery, and reader boundaries (P0-02 b4)
+## 16. Duplicate promote/revoke, crash recovery, run transactions, and reader boundaries (P0-02 b4/b5)
 
-- **A `duplicate:true` answer now reports recovery, and it is not the
-  same thing as a completed revoke.** Re-running `promote` on an
-  already-VALIDATED unit or `revoke` on an already-REVOKED unit prints
-  `duplicate:true` with a `recovered_journal` flag. `false` means a
-  plain duplicate — nothing was written. `true` means a previous
-  operation had crashed mid-transaction and this call first rolled its
-  journal forward: the manifest is now at the journaled revision and
-  no `.txn.json` remains. That completes the *domain* transaction
-  only — for a revoke it does **not** run `regress`. A duplicate
-  revoke never re-runs regress and never rewrites a report; it lists
-  any `revoke-<id>-*.json` reports still at `status: regress_pending`
-  in `pending_reports` and sets `regress_status` to `"pending"`. Such
-  a report keeps saying `regress_pending` as an audit record that the
-  post-revoke regress summary was never captured. To re-validate,
-  run `autolearn regress --domain <d>` yourself — it writes its own
-  regress report and does not flip the revoke report. A duplicate
-  promote over an unverifiable/poisoned `.txn.json` now fails closed
-  instead of reporting success (a duplicate revoke already refused it).
-- **Pre-lock refusals can be answered on pre-recovery state.** A
-  refusal (rc 2: unit not found, admission refusal,
-  QUARANTINED/REVOKED/imported) is decided before the domain lock so
-  it still answers when the journal leaf is poisoned — but it writes
-  nothing and may reflect the state before a pending journal is rolled
-  forward. If a unit should exist but `promote` says "unit not found",
-  run any domain command once (recovery happens under the lock) and
-  retry the check.
-- **Run state is not transactional (B-15, accepted residual).** A
-  crash mid-step can double-execute an item (signalled by a `recovered`
-  event; the first execution is not recorded in `completed_steps`, and
-  a `commit_duplicate` event appears if it had already committed), skew the budget
-  (`ledger.used.steps` ≠ `checkpoint.step_index`), drop a committed
-  unit from the run's `knowledge_committed`, or lose an audit event —
-  and concurrent commands on the same run can overwrite each other.
-  Guidance: **one driver per run** — never run step/enqueue/expand/
-  cancel/run-loop against the same run at once; after any crash,
-  check `ledger.used.steps` vs `checkpoint.step_index`,
-  `len(completed_steps)` vs `step`/`cost_gate_refused` event counts,
-  and decisions.jsonl lines vs `## Round` headers before trusting
-  budgets or audit completeness.
-- **Reader boundary (B-14).** Only single-file atomic replace is
-  guaranteed. `export-pack`, `apply`, and the in-lock re-reads of the
-  writing commands see a consistent knowledge+manifest pair (they roll
-  a pending journal forward first); every other reader — `knowledge`,
-  `status`, `expand`, `audit`, `retest-pack`, `report`,
-  `load_committed_units`, external tools — can momentarily see a torn
-  cross-file state mid-transaction or after a crash until the next
-  domain command runs. Taking the domain lock can create `.lock` and
-  roll a journal forward, so "export writes nothing" means it adds no
-  content of its own, not that the filesystem is untouched.
+- **Three revoke states are strictly separated (`complete` vs `regress_pending` vs `regress_failed`, updated in b5).**
+  - `complete`: the original `revoke` ran the child `regress` subprocess, which exited `0` and returned a valid summary (`validated`, `kept`, `demoted` all integers, no `error` key). Only then does `cmd_revoke` write `status: "complete"` and return rc `0`.
+  - `regress_pending`: written atomically inside `domain_txn` before `regress` runs; remains `regress_pending` if the process crashes before `regress` finishes.
+  - `regress_failed`: `regress` was refused (e.g. first-run gate rc `2`), exited non-zero, timed out, or returned malformed/error output. The domain revocation itself is already committed atomically, but `cmd_revoke` writes `status: "regress_failed"` (with `regress_returncode` and error detail), outputs `ok: false`, and returns a non-zero exit code — never `complete` and never rc `0`.
+  - **Duplicate promote/revoke:** re-running `promote` on an already-VALIDATED unit or `revoke` on an already-REVOKED unit enters `domain_txn` (rolling forward any pending `.txn.json` first) and prints `duplicate:true` with `recovered_journal` (`true` iff this call rolled a journal forward). A duplicate `revoke` never re-runs `regress` and never rewrites a report; it reports `pending_reports`, `failed_reports`, `unreadable_reports`, and `regress_status` (`"pending"` | `"failed"` | `"none_pending"`). To re-validate after `regress_pending` or `regress_failed`, run `autolearn regress --domain <d>` yourself (it writes its own `regress-*.json` report and does not rewrite the revoke report).
+- **Pre-lock refusals and which domain operations recover pending journals.** A pre-lock refusal (rc `2`: unit not found, admission refusal, QUARANTINED/REVOKED/imported) is decided before the domain lock so it still answers when the journal leaf is poisoned — it writes nothing and may reflect pre-recovery state. **Not every domain command triggers journal recovery**:
+  - **Commands that DO enter `domain_txn` and roll forward `.txn.json`:** `export-pack` (when the domain directory already exists), `apply`, `commit`, `regress`, `import-pack`, `publish`, and non-refused `promote` / `revoke` / `quarantine`.
+  - **Commands that do NOT enter `domain_txn` (will NOT roll forward `.txn.json`):** unlocked readers (`knowledge`, `audit`, `retest-pack`, `expand`, `report`) and any `promote` / `revoke` / `quarantine` call that short-circuits on a pre-lock refusal.
+  If a unit should exist but `promote` says "unit not found", run an in-lock entry on that existing domain (for example `export-pack` or `regress`) to roll forward any pending journal, then retry.
+- **Run-level transactions and remaining residuals (B-15, hardened in b5).** Single-run-directory multi-file writes (`ledger.json` + `checkpoint.json` + `events.jsonl` in `cmd_step` normal/cost-gate paths; `cancelled` + `checkpoint.json` + `events.jsonl` in `cmd_cancel`; `backlog.md` + `checkpoint.json` + `events.jsonl` in `cmd_expand`; `checkpoint.json` + `events.jsonl` in `cmd_enqueue`/`_apply_proposal`/`cmd_finalize`/`cmd_run_loop`; and `decisions.jsonl` + `DECISIONS.md` in `core/decision.append_decision`) are now serialized under `domain_txn(run_dir)` (`run_dir/.lock` + `run_dir/.txn.json` roll-forward). This closes R2 (budget over-count), R5 (missing `step`/`cost_gate_refused` events), R6 (concurrent lost updates among cooperating run writers), and R7 (split `decisions.jsonl` vs `DECISIONS.md`). **Still not atomic (cross-namespace / external-effect residuals):**
+  - R1/R3: a crash after an adapter executes (potentially with external side effects) and before the final `domain_txn` commit re-queues `in_progress` (at-least-once; signalled by a `recovered` event, and if the first attempt committed to a domain, `commit_duplicate` on retry) and can under-count that single crashed execution in `ledger.used`.
+  - R4: a crash after `commit_knowledge` (under `domains/<d>/.lock`) and before the run checkpoint commit (under `runs/<r>/.lock`) can omit the unit from `knowledge_committed` when retry hits duplicate.
+  - R8: `lease.json` PID reuse can block stepping up to 600 s (cooperating live steps are also serialized by `run_dir/.lock`).
+  - Lockless run readers (`cmd_status`, `_passed_step_index`) may still observe single-file states mid-transaction.
+  Guidance: prefer one driver per run; after any crash with a `recovered` event, check for R1/R3/R4 before assuming exact external-call counts or goal coverage.
+- **Reader boundary (B-14).** Only single-file atomic replace is guaranteed.
+  - **In-lock domain readers** (roll pending `.txn.json` forward, then read `knowledge.jsonl` + `manifest.json` under `domain_txn`): `export-pack` (when the domain dir exists), `apply`, and the in-lock re-reads of `commit`/`link`/`promote`/`quarantine`/`regress`/`revoke`/`import`/`counterexample`/`publish`.
+  - **Unlocked built-in domain readers** (single-file atomicity only; may observe `[new,old]` mid-transaction or post-crash until an in-lock `domain_txn` runs): `cmd_knowledge`, `cmd_expand` (domain prereq scan), `cmd_audit`, `cmd_retest_pack`, `cmd_report` (via `decision.load_committed_units`), `decision.load_committed_units`, `cmd_step` practice id-naming read, `promote`/`revoke`/`quarantine` pre-lock refusal filters, `core/kpack.import_pack` pre-lock `_read_manifest` (`expected_revision` early refusal), `core/domain.load_adapter` (lockless manifest read for stock adapter hint), `adapters/generic_research._package_units` and `adapters/jrpg_orchestration._package_units` (lockless knowledge read via eval/compare/grading), `core/kpack.imported_passed_steps` (lockless knowledge read via audit/retest-pack), and external tools. (`cmd_status` is a lockless *run* reader, not a direct domain reader.)
+  - **Cross-namespace & lock side effects:** `export-pack`'s in-lock knowledge+manifest snapshot is not a cross-namespace snapshot of `runs/` or `seeds/`; absent-domain `export-pack` succeeds with an empty pack without creating the missing domain dir. Taking the domain lock can create `.lock` and roll a journal forward, so "export writes nothing" means it adds no content of its own to the domain, not that the filesystem is untouched.

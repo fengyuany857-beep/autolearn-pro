@@ -42,3 +42,11 @@
 - `bin/autolearn.py`：`cmd_promote` 锁前筛选只短路 refuse——duplicate 落入 `domain_txn`，前滚后锁内重读重判，输出 `recovered_journal` 与锁内 manifest revision；`cmd_revoke` 删除锁外 REVOKED 提前返回，锁内重复分支只报告状态（`pending_reports`/`unreadable_reports`/`regress_status`），不跑 regress、不改写报告。锁前拒绝不变（rc 2、零写入、可按恢复前状态判定）；毒化/不可验证日志上的重复 promote 改为 `WorkspacePathError` fail-closed（B-16；重复 revoke 在基线已由锁前 `check_write_target` 拒绝）。
 - B-15 run 级跨文件一致性处置为 BOUNDED 残余（b4 不改代码；R1–R8 不一致表与“每个 run 一个驱动、崩溃后查 R2/R5/R7”的用户指引见 `SECURITY-AUDIT.md`）；B-14 读者边界措辞确认（锁内/无锁读者清单、跨命名空间注记、取锁可创建 `.lock` 并前滚）。
 - 回归：`test_txn_b4` 16/16（新）、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（runner）14/0；`b7ab78b` 基线克隆上 `test_txn_b4` 4 错误 + 1 失败。P0-02 不关闭：修复侧验证非独立验收，远端验收未执行。
+
+## P0-02 b5 revoke complete 语义、B-15 事务化与文档准确化
+
+- `bin/autolearn.py`（B-17）：`cmd_revoke` 改为校验 `regress` 子进程 `returncode == 0` 与合法整数 summary（无 `error` 键）；失败或被 first-run 门禁拒绝时写 `status: "regress_failed"`、`regress_returncode` 与错误详情并返回非零 rc，不再伪报 `complete`/rc 0；`_revoke_report_state` 与重复 revoke 区分 `pending_reports`/`failed_reports`/`unreadable_reports` 与 `regress_status`（`pending` | `failed` | `none_pending`）。
+- `bin/autolearn.py` + `core/decision.py`（B-15）：新增 `_save_run_txn`，将 `cmd_step`（前奏+主体+fatal）、`cmd_enqueue`、`cmd_cancel`、`cmd_expand`、`_apply_proposal`、`cmd_finalize`、`cmd_run_loop` 检查点更新及 `decision.append_decision` 全部纳入 `domain_txn(run_dir, base=BASE)` 与 `atomic_write_many` 联合日志，关闭 R2/R5/R6/R7，明确跨命名空间/外部副作用残余 R1/R3/R4/R8。
+- `core/transfer.py`：`freeze_corpus_snapshot` 在 `safe_mkdir(dest_abs)` 前预检全部源根与单链接普通文件，使拒绝零工件。
+- 文档准确化（7 项）：修正 `FINDINGS.json` B-15 run 锁描述、`LIMITATIONS.md` §16 恢复指引、`cmd_status` 分类（归入 B-15 无锁 run 读者）、补齐 B-14 4 处内置无锁域读者、收窄 R5 事件措辞、修正空域 `export_pack` 措辞与 `test_txn_b4.py` docstring、补明 `bin/doctor.py:308` 基目录创建动作。
+- 回归：`test_txn_b5` 14/14（新，含 b2 全树拒绝快照）、`test_txn_b4` 16/16（补齐真实 first-run 前置，未改期望）、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。

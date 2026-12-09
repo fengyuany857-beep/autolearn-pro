@@ -58,4 +58,17 @@
 - 基线对照：`b7ab78b` 干净克隆上同一份 `test_txn_b4.py` 为 16 项中 4 错误 + 1 失败（`baseline-test_txn_b4.log`）。
 - `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
 - 证据路径：仓库外 `~/workspace/autolearn/security-audit-work/b4-evidence/`（套件日志 `suite-*.log`、`retry-matrix.json`、基线克隆与日志、runner）。
+
+## b5 防御回归（修复侧，仍非独立验收）
+
+- `python3 tests/test_txn_b5.py`：14/14 通过（新增；A 组 revoke `complete`/`regress_pending`/`regress_failed` 三态与 first-run 门禁拒绝及初始化对照；B 组 B-15 run 级多文件崩溃前滚、12 线程并发 enqueue、毒化 run 日志 fail-closed；C 组全部 b2 拒绝类别的全树内容哈希+元数据快照）。
+- 既有套件全部保留并通过：
+  - `python3 tests/test_safe_writes.py`：15/15 OK
+  - `python3 tests/test_security_kpack.py`：66 passed / 0 failed
+  - `python3 tests/test_safe_writes_b2.py`：37/37 OK（未改）
+  - `python3 tests/test_legacy_import_b2.py`：6/6 OK
+  - `python3 tests/test_txn_b3.py`：25/25 OK
+  - `python3 tests/test_txn_b4.py`：16/16 OK（4 个期望 `complete` 的 revoke 用例补齐真实 `first-run` 夹具前置，未改任何断言期望；修正 `test_export_absent_domain_not_created` 的不准确 docstring）
+  - `tests/test_rc1a_fix2.py`（真实 first-run 前置 runner，en_US.UTF-8）：14 passed / 0 failed
+- 证据路径：仓库外 `~/workspace/autolearn/security-audit-work/b5-evidence/`（套件日志 `suite-*.log`、`SHA256SUMS`、runner）。
 - 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。
