@@ -30,7 +30,7 @@ driving model submits proposals via `submit-proposal`, decisions are
 recorded in runs/<run-id>/decisions.jsonl + DECISIONS.md, `finalize`
 distinguishes GOAL_UNCOVERED from TARGET_MET, and `run-loop
 --model-driven` waits for a proposal before falling back to rule expand.
-Executor version 1.1.0-r10.
+Executor version 1.1.1.
 
 RC1-GATE (2026-12-08) adds the mandatory first-run gate
 (core/firstrun.py): a fresh workspace must complete `first-run`

@@ -212,7 +212,7 @@ CANDIDATE/UNVERIFIED, archives evidence domain-scoped, and the retest
 reports `skipped_untrusted_package_tests` rather than the quoted
 re-derivation numbers.
 
-### 1. `minimal-demo-1.1.0-r10.kpack.zip` — the minimal example
+### 1. `minimal-demo-1.1.1.kpack.zip` — the minimal example
 
 - sha256: `791f2581be87ca6d4d7fe86523b3f9b5613f1e7539868e96411cd4c735208a43`
 - Source domain: `jrpg-orchestration` (isolated home, 2026-12-08),
@@ -244,7 +244,7 @@ re-derivation numbers.
   classes (measured in `tests/test_rc1b.py` §8).
 - Full trace: `examples/minimal-run/EXECUTION-TRACE.log`.
 
-### 2. `jrpg-orchestration-1.1.0-r10.kpack.zip` — the real domain
+### 2. `jrpg-orchestration-1.1.1.kpack.zip` — the real domain
 
 - sha256: `74ca663ae814a4597121c4bbbde2d985d63fbd4740e78d39b069c7c0a109b11a`
 - Source domain: `jrpg-orchestration`, source revision 187,

@@ -385,7 +385,7 @@ def run_probes(workspace=None, live=True, live_video=False,
                           True, f"host_mode={host['host_mode']}; degraded={host['degraded']}",
                           {"host_mode": host["host_mode"], "degraded": host["degraded"],
                            "tiers": {k: v.get("available") for k, v in host["tiers"].items()}}))
-    return {"doctor_at": _now(), "executor_version": "1.1.0-r10",
+    return {"doctor_at": _now(), "executor_version": "1.1.1",
             "workspace": str(BASE), "probes": results, "hostcap": host}
 
 

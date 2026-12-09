@@ -1,10 +1,46 @@
-# Version and change record — v1.0 → 1.1.0-r10
+# Version and change record — v1.0 → 1.1.1
 
 Executor version is a single constant: `bin/immunity.py:54`
 (`EXECUTOR_VERSION`), mirrored in the `bin/autolearn.py` module
-comment. The release in this directory is **1.1.0-r10**
-(`bin/autolearn.py` sha256 `97379302345bc6b47095852a22be504cfbdac5cfe07efc9534b1c7e0c89cc34a`,
-filled in by D group at regeneration).
+comment. The executor in this directory reports **1.1.1**;
+tag **v1.1.1** is the merged security-hardening release with the
+first-run gate fix (PR #1, 2026-12-09; gatefix branch `r11-gatefix`,
+2026-12-09/10).
+
+## 1.1.1 — merged security hardening + first-run gate fix (2026-12-10)
+
+Merge of `security-hardening-rc1` (PR #1): source audit of the 1.1.0-r10
+frozen release plus eight remediation rounds (b1–b8) against the P0-02
+knowledge-package path-boundary residual. Independent Codex verification
+concluded PARTIAL through b8: V7-01 (missing-lock corrupt-journal refusal
+creating `.lock`) and V7-02 (`cmd_decision_request` pre-lock `_load_run`
+blocking recovery) confirmed fixed in scope; ten regression suites 205
+items passing, old suite 14/0. The merged release then failed its
+first-run gate (7/11: S04 genuine regression, S05 test outdated after the
+audit removed the dependency-override path, S07/S09 missing donor
+fixtures), so the release was held and the gate was fixed on branch
+`r11-gatefix` (commit `0febce6`, merged as `d5fed77`): S04 restores the
+missing-required-dependency hard refusal (run-loop/step exit 2 naming
+requests, as in r10); S05 rewrites the install-failure test to the
+hardened manual-only behaviour. Gatefix verification: Devin self-check
+11/11 gate, 205 regression items, 14/0 old suite; Codex independent
+re-verification reported FAIL (gate 10/11, old suite 10/4), both failures
+traced to the verifier sandbox (no egress: live probes all ProxyError;
+Chinese locale with the legacy harness feeding English `no`, which
+first-run correctly rejects by design) — Muse re-verified the same fixed
+commit in a networked environment with correct locale: gate 11/11, old
+suite 14/0 (evidence: `MUSE-REVERIFY-r11-gatefix.md` in
+`security-audit-work/`; the Codex FAIL is recorded, not hidden). Known
+unrepaired: V8-01 (top-level valid JSON non-object in `.txn.json` raises
+unnormalized `AttributeError` instead of `WorkspacePathError`;
+zero-write evidence, no out-of-bounds write found). Accepted residuals:
+R1/R3/R4/R8, crash windows, unlocked run readers. Still OPEN: GP-002
+formal audit, LICENSE / third-party rights, blind-test sealing, remote
+install acceptance. P0-02 is not claimed fixed; normal single-user
+successful operation is unaffected. Example knowledge packs renamed from
+`*-1.1.0-r10.kpack.zip` to `*-1.1.1.kpack.zip` (inner manifests keep the
+r10 export provenance). Frozen manifest regenerated for this tag (see
+`HASHES.sha256`).
 
 ## 1.1.0-r10 — mandatory first-run gate (2026-12-08)
 

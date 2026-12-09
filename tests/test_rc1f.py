@@ -52,7 +52,7 @@ def test_manifest_exists_and_parses():
     assert MANIFEST.exists(), f"dependencies manifest missing: {MANIFEST}"
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert data["manifest_version"] == 1
-    assert data["executor_version"] == "1.1.0-r10"
+    assert data["executor_version"] == "1.1.1"
     assert len(data["dependencies"]) >= 15
 
 

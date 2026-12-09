@@ -107,8 +107,8 @@ def _unit(kid, zone="CANDIDATE", **kw):
 def t_verify_fixtures_and_malformed():
     ws = fresh_ws()
     # Valid controls: the shipped frozen packs still verify.
-    for f in ("minimal-demo-1.1.0-r10.kpack.zip",
-              "jrpg-orchestration-1.1.0-r10.kpack.zip"):
+    for f in ("minimal-demo-1.1.1.kpack.zip",
+              "jrpg-orchestration-1.1.1.kpack.zip"):
         v = kpack.verify_pack(ROOT / "packages" / f)
         check(f"verify fixture {f}", v.get("ok") is True,
               v.get("error", ""))
@@ -279,7 +279,7 @@ def t_import_downgrade_and_preflight():
     # STOCK_DOMAIN_ADAPTERS table (hyphenated id kept, not the module
     # basename lookup).
     from core import domain as domain_api
-    jrpg = ROOT / "packages" / "jrpg-orchestration-1.1.0-r10.kpack.zip"
+    jrpg = ROOT / "packages" / "jrpg-orchestration-1.1.1.kpack.zip"
     rep3 = kpack.import_pack(str(jrpg), "custom-target")
     check("custom-target import ok", rep3.get("ok") is True)
     mod = domain_api.load_adapter("custom-target")

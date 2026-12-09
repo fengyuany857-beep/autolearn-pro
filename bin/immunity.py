@@ -51,7 +51,7 @@ Design notes (these ARE the admission standards; they are also printed by
 import hashlib, json, re
 from urllib.parse import urlparse, parse_qsl, urlencode
 
-EXECUTOR_VERSION = "1.1.0-r10"
+EXECUTOR_VERSION = "1.1.1"
 
 CLAIM_TYPES = ("FACT", "THEORY", "METHOD", "AUDITORY")
 
