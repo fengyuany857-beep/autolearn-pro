@@ -261,7 +261,7 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 - **问题根因**：b4 独立复验（`INDEPENDENT-VERIFICATION-b4.md` §2、§4、§9）动态确认：未初始化工作区中真实 `regress` 子进程被 first-run 门禁以 rc 2 拒绝，但 `bin/autolearn.py:2478–2488` 未检查 `reg.returncode` 与 `summary` 合法性，仍把报告写成 `status: "complete"` 并返回 rc 0。
 - **b5 修复**：`cmd_revoke` 现在严格检查 `reg.returncode == 0` 且 stdout 解析为 JSON dict 且 `summary` 不含 `"error"` 且 `validated`/`kept`/`demoted` 均为整数（非 bool），同时捕获子进程异常/超时。明确分离三种报告状态：
   1. **`complete`（regress 完成）**：仅当 `reg.returncode == 0` 且 summary 有效时写入 `status: "complete"`、`regress_returncode: 0`，返回 `ok: true`、rc `0`。
-  2. **`regress_pending`（regress 未跑）**：随域撤回事务原子落盘；若在 regress 完成前崩溃则保留 `regress_pending`，重复 revoke 只报告状态（`pending_reports`、`regress_status: "pending"`），不重跑 regress、不改写报告。
+  2. **`regress_pending`（regress 结果未记录）**：随域撤回事务原子落盘；若在 regress 结果写回报告前进程退出则保留 `regress_pending`（只说明结果未记录，不证明 regress 从未启动或运行），重复 revoke 只报告状态（`pending_reports`、`regress_status: "pending"`），不重跑 regress、不改写报告。
   3. **`regress_failed`（regress 失败或被拒绝）**：first-run 门禁拒绝（rc 2）、非零退出、超时或畸形/错误 summary 时，域撤回本身已原子提交，但报告改写为 `status: "regress_failed"`、`regress_returncode` 与错误摘要，输出 `ok: false` 并返回非零退出码（透传 `reg_rc`，否则 1）。重复 revoke 区分 `failed_reports` 与 `regress_status: "failed"`，不重跑、不改写。
 - **对应回归**：`tests/test_txn_b5.py::RevokeCompleteSemanticsTests`（未初始化工作区 first-run 拒绝 rc 2 + `regress_failed` + 哨兵不变；失败后重复 revoke 全树不变；畸形/错误/非零 regress 均 `regress_failed`；manifest 崩溃重试保留 `regress_pending`；真实 first-run 初始化对照 rc 0 + `complete` + `{validated:0,kept:0,demoted:0}`）。`tests/test_txn_b4.py` 中 4 个期望 `complete` 的 revoke 用例补齐真实 first-run 前置（未改任何测试期望）。
 
@@ -299,4 +299,66 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 
 ### b2 拒绝证据全树快照升级
 
-`tests/test_txn_b5.py::B2FullTreeRefusalTests` 以与 `test_txn_b4.py` 同口径的 `tree_snapshot(self.root)`（递归 lstat 全部条目的类型、SHA-256、size、mode、mtime_ns、ino、nlink、链接目标）重跑全部 b2 拒绝类别：`atomic_write_many` 锁外/非法叶名、损坏/链接 `.txn.json`、`import_pack` 链接叶/符号链接域目录/revision 冲突/坏包、`commit`/`quarantine`/`revoke`/`regress`/`promote` 拒绝、`import_staged_file`、`write_explicit_text/bytes`、`export_pack` 链接输出、`safe_copy_file`、`freeze_corpus_snapshot`（并顺带修复其拒绝前先建目标目录的残留工件问题）、`doctor --out` 链接目标。原 `tests/test_safe_writes_b2.py`（37 项）未作改动。
+`tests/test_txn_b5.py::B2FullTreeRefusalTests` 对部分 b2 拒绝场景升级了 `tree_snapshot(self.root)` 快照（并修复 `core/transfer.py::freeze_corpus_snapshot` 拒绝前先建目标目录的残留工件问题）；独立复验 b5（§6）指出其未覆盖全部 7 个 b2 拒绝类别，已于下方 b6 续修中逐类别补齐。原 `tests/test_safe_writes_b2.py`（37 项）未作改动。
+
+## P0-02 b6 续修（V5-01/02/03 修复、b2 七类全树拒绝补齐与文档准确化）
+
+独立复验 b5（`INDEPENDENT-VERIFICATION-b5.md` §4–§6、§9）动态反证了 b5 中“所有 run 写入方统一持锁 / R6 整体关闭 / 全部 b2 拒绝类别已升级全树快照”的强断言，并确认三个实质缺陷（V5-01、V5-02、V5-03）、七类 b2 拒绝快照缺口及多处文档不一致。b6 逐项修复如下（修复方自验，待独立复核）：
+
+### 必修缺口一：V5-01 `log_event` 纳入 run `domain_txn`（已修，待独立复核）
+
+- **根因**：`bin/autolearn.py::log_event` 直接 `append_jsonl(run_dir / "events.jsonl", rec)`，未取 `domain_txn(run_dir, base=BASE)`；与 `_save_run_txn` 整文件替换 `events.jsonl` 并发时，锁外追加的事件会被整文件替换覆盖丢失。
+- **b6 修复**：`log_event` 改为在 `with domain_txn(Path(run_dir), base=BASE):` 内执行 `append_jsonl`（同线程嵌套重入不死锁，跨线程/跨进程经 `run_dir/.lock` 串行并在外层进入时前滚 `.txn.json`）。
+- **回归证据**（`tests/test_txn_b6.py::V501LogEventUnifiedTests`）：复用 `verify-clean-b5/independent-checks.py` 同构屏障——`cmd_enqueue` 持锁读完 `events.jsonl` 后，`log_event` 线程被 `domain_txn` 阻塞直至 enqueue 释放锁，最终两条事件均保留；预提交可见对照确认事务提交前磁盘可见的 sentinel 在提交后不丢失；同线程重入不死锁；崩溃注入后 `log_event` 前滚 `.txn.json` 并追加事件；硬链接 `.txn.json` 时 `log_event` fail-closed 且全树快照不变。
+
+### 必修缺口二：V5-02 `_integrity_check` 与其余内置 run 写者收口（已修并准确区分单文件/联合日志写，待独立复核）
+
+- **`_integrity_check`**：全程纳入 `domain_txn(run_dir, base=BASE)`；锁内读取 `contract.json`/`ledger.json`（消除锁外读旧 ledger 覆写并发 `used` 计数器的竞争），并通过 `_save_run_txn` 联合日志提交恢复后的 `contract.json`/`ledger.json` 与 `contract_tamper_refused` 事件（损坏 JSON 分支仍恢复整份 frozen ledger，亦在锁内联合提交）。
+- **其余内置 run 写者**：
+  - `cmd_create_run`（含 `--force`）：`contract.json` + `ledger.json` + `checkpoint.json` + `events.jsonl`（`run_created`）在 `domain_txn(run_dir)` 内经 `_save_run_txn` 联合日志提交（`contracts/<cid>.json` 属不同命名空间，单文件 `atomic_write`）。
+  - `cmd_run_loop` 初始化的 `frozen-contract.json` + `frozen-ledger.json`：并入初始化 `domain_txn(run_dir)`，与 `checkpoint.json` + `events.jsonl`（`loop_start`）经 `_save_run_txn` 联合日志提交。
+  - `cmd_run_loop` 每轮 `rounds.jsonl` + `loop_round` 事件：在 `domain_txn(run_dir)` 内经 `_save_run_txn` 联合日志提交。
+  - `cmd_eval`：`eval-<set>-<stamp>.json` + `eval` 事件在 `domain_txn(run_dir)` 内经 `_save_run_txn` 联合日志提交。
+  - `cmd_decision_request` 与 `cmd_run_loop` 的 `decision-requests/round-N.json` + `decision_request` 事件：纳入 `domain_txn(run_dir)` 串行化；因 `decision-requests/` 为子目录而 `atomic_write_many` 仅支持单目录普通叶名，两者保持为锁内两次顺序原子写（若在两次写之间崩溃可留下请求文件而缺事件——登记为明确残余，不声称联合日志化）。
+- **单文件写与联合日志写明确区分**：`log_event`、锁内单文件 `_save_checkpoint` 更新（`cmd_step` cancelled/queue_empty/in_progress、`cmd_run_loop` wall_exhausted/low_yield_streak）、`lease.json`（`cmd_step` 锁内）均为持 `domain_txn(run_dir)` 的单文件原子写，不走多文件日志；多文件更新走 `_save_run_txn` → `atomic_write_many`。
+- **回归证据**（`tests/test_txn_b6.py::V502RunWritersUnifiedTests`）：复用 `independent-checks.py` 锁竞争对照证明主线程持 `domain_txn` 时 `_integrity_check` 阻塞不写，主线程递增 `used.steps` 释放锁后 `_integrity_check` 恢复 limits 且保留 `used.steps`；`_integrity_check`、`cmd_create_run`、`cmd_eval` 崩溃注入（exit 73）前滚收敛；`cmd_decision_request` 锁阻塞与毒化日志全树不变。
+
+### 必修缺口三：V5-03 `cmd_run_loop` 初始化元数据回归（已修，待独立复核）
+
+- **根因**：b5 在 `cmd_run_loop` 锁外给内存 `ckpt` 赋 6 个元数据字段后，锁内新增 `_load_run` 将其覆盖为旧磁盘对象。
+- **b6 修复**：`hostcap_api.snapshot` 留在锁前避免持锁探测；锁内 `_load_run` 重读 `ckpt` 并读取 `contract.json`/`ledger.json` 后，重新赋予 `contract_fingerprint`、`executor_version`、`model_label`、`host_mode`、`host_degraded`、`hostcap_probed_at` 全部 6 字段，并连同 `frozen-contract.json`、`frozen-ledger.json`、`loop_start` 事件一次 `_save_run_txn` 提交。
+- **回归证据**：复用 `verify-clean-b5/run-loop-metadata.py` 相同夹具（`tests/test_txn_b6.py::V503RunLoopMetadataTests` 及直接运行独立驱动），`rc=0`，`checkpoint.json` 本身包含全部 6 字段（`missing: []`），不以 `loop_start` 事件替代 checkpoint 元数据证据。
+
+### 必修缺口四：b2 七类全树拒绝证据逐类补齐（已补，待独立复核）
+
+`tests/test_txn_b6.py::B2SevenCategoryFullTreeRefusalTests` 为 `INDEPENDENT-VERIFICATION-b5.md` §6 指出的全部 7 个类别分别提供独立方法与紧随拒绝之后的 `tree_snapshot` 断言（与 b3/b4 同口径）：
+
+1. 损坏日志：`hash_mismatch`、`version2`、`bad_json`、`bad_entry_name` 逐项全树快照不变。
+2. 链接日志/导入五叶：`.txn.json` 的 symlink + hardlink，以及 `import_pack` 五叶（`manifest.json`、`knowledge.jsonl`、`imported_pack_evidence.json`、`.lock`、`.txn.json`）的完整 symlink + hardlink 矩阵，逐项全树快照不变。
+3. explicit 输出：`write_explicit_text`/`write_explicit_bytes` 的 `symlink`、`dangling`、`hardlink`，每次拒绝后立即断言全树快照相等。
+4. `export_pack` / `safe_copy_file` 拒绝：取得 `before` 后执行拒绝并立即比较（无覆盖 `before`）。
+5. `bootstrap.layout_workspace` 布局链接拒绝：升级全树快照时发现原实现先建 `bin/` 再拒绝链接的 `core/`，已在 `bin/bootstrap.py::layout_workspace` 补齐全部 `CODE_DIRS`/`STATE_DIRS` 预检使拒绝零工件，并验证全树快照不变与合法对照。
+6. ingest 拒绝产物：paper（`pdftotext` 产符号链接）与 video（`yt-dlp` 产符号链接字幕）均以 `UNREAD` 降级，明确区分合法回执输出（`seeds/<id>/seed.json`）与应受保护区域（`outside/` 哨兵及 `domains/`、`runs/`、`contracts/`、`holdout/` 全树快照完全不变）。
+7. XML 助手 linked 目标：`blind/practice/build_practice_files.py` 与 `blind/practice/build_task5.py` 的 `_write_xml` 对 `symlink`/`dangling`/`hardlink` 均立即断言全树快照不变，附合法对照。
+
+### b6 新增/变更写入点登记表
+
+| 入口 | 目标路径来源 | 写入模式 | b6 变更 | 对应测试 |
+|---|---|---|---|---|
+| `bin/autolearn.py::log_event` | `runs/<id>/events.jsonl` | 锁内单文件追加（`domain_txn` + `append_jsonl`） | 纳入 `domain_txn(run_dir)`，消除与 `_save_run_txn` 的并发丢事件窗口（V5-01） | `V501LogEventUnifiedTests`（3 项） |
+| `bin/autolearn.py::_integrity_check` | `runs/<id>/{contract.json,ledger.json,events.jsonl}` | 锁内多文件联合日志（`_save_run_txn`） | 全程持 `domain_txn(run_dir)`，锁内读改写保留 `used`，联合提交恢复与事件（V5-02） | `V502RunWritersUnifiedTests`（2 项） |
+| `bin/autolearn.py::cmd_create_run` | `runs/<id>/{contract.json,ledger.json,checkpoint.json,events.jsonl}` | 锁内多文件联合日志（`_save_run_txn`） | 四文件纳入 `domain_txn(run_dir)` 联合提交（V5-02）；`contracts/<cid>.json` 仍跨目录单文件写 | `V502RunWritersUnifiedTests`（1 项） |
+| `bin/autolearn.py::cmd_eval` | `runs/<id>/{eval-<set>-<stamp>.json,events.jsonl}` | 锁内多文件联合日志（`_save_run_txn`） | 评估文件与 `eval` 事件联合日志提交（V5-02） | `V502RunWritersUnifiedTests`（1 项） |
+| `bin/autolearn.py::cmd_decision_request` / `cmd_run_loop` 决策请求 | `runs/<id>/decision-requests/round-N.json` + `events.jsonl` | 锁内顺序两次原子写（子目录不走联合日志） | 纳入 `domain_txn(run_dir)` 串行化，残余崩溃窗口已登记（V5-02） | `V502RunWritersUnifiedTests`（1 项） |
+| `bin/autolearn.py::cmd_run_loop` 初始化与每轮记录 | `runs/<id>/{checkpoint.json,frozen-contract.json,frozen-ledger.json,rounds.jsonl,events.jsonl}` | 锁内多文件联合日志（`_save_run_txn`） | 锁内重读后保留 6 项初始化元数据（V5-03）并联合提交 frozen 副本；`rounds.jsonl`+`loop_round` 联合提交（V5-02）；单文件 `_save_checkpoint` 仍为锁内单文件原子写 | `V503RunLoopMetadataTests`（2 项） |
+| `bin/bootstrap.py::layout_workspace` | `<ws>/{bin,core,adapters,blind,runs,...}` | 预检后 `safe_mkdir` + `safe_copy_file` | 预检全部目标目录为非链接目录，拒绝零工件 | `B2SevenCategoryFullTreeRefusalTests.test_b2_cat5_*` |
+
+### B-15 / V5-01..03 残余处置总表
+
+| 项 | 当前状态（修复侧，待独立复验） | 说明与察觉方式 |
+|---|---|---|
+| V5-01（`log_event` 并发丢事件） | 已修（待独立复验） | 纳入 `domain_txn(run_dir)`，与 `_save_run_txn` 串行化 |
+| V5-02（`_integrity_check`、create/eval/frozen/rounds/decision-request） | 已修/定界（待独立复验） | 单目录多文件均已联合日志化；`decision-requests/round-N.json` 与 `events.jsonl` 为锁内顺序两次原子写（残余崩溃窗口已登记）；锁内单文件 `_save_checkpoint`/`log_event`/`lease.json` 明确区分 |
+| V5-03（`cmd_run_loop` 初始化 6 元数据丢失） | 已修（待独立复验） | 锁内重读后重新合并 6 字段并随 `_save_run_txn` 落盘 |
+| R1 / R3 / R4 / R8 与无锁 run 读者（`cmd_status`、`_passed_step_index`） | 仍未修（无风险所有人签署） | 跨命名空间/外部副作用/PID 复用/无锁读边界不变，如实登记 |
+| B-14（无锁域读者与跨命名空间非快照） | 维持定界（未修全局快照） | 四组内置无锁域读者清单完整保留；`export_pack` 首次取锁可建 `.lock` 已同步至 docstring |

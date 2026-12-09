@@ -72,3 +72,19 @@
   - `tests/test_rc1a_fix2.py`（真实 first-run 前置 runner，en_US.UTF-8）：14 passed / 0 failed
 - 证据路径：仓库外 `~/workspace/autolearn/security-audit-work/b5-evidence/`（套件日志 `suite-*.log`、`SHA256SUMS`、runner）。
 - 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。
+
+## b6 防御回归（修复侧，仍非独立验收）
+
+- `python3 tests/test_txn_b6.py`：17/17 通过（新增；A 组 V5-01 `log_event` 屏障串行化/预提交保留/重入/崩溃前滚/毒化日志不变；B 组 V5-02 `_integrity_check` 锁阻塞与保留 `used`/崩溃前滚、`cmd_create_run`/`cmd_eval` 崩溃前滚、`cmd_decision_request` 锁阻塞与毒化不变；C 组 V5-03 `cmd_run_loop` 6 项初始化元数据对照与 `rounds.jsonl`+`loop_round` 联合提交；D 组 b2 全部 7 个拒绝类别逐类紧邻全树 lstat+SHA-256 快照）。
+- 既有套件全部保留并通过（未修改任何旧测试期望）：
+  - `python3 tests/test_safe_writes.py`：15/15 OK
+  - `python3 tests/test_security_kpack.py`：66 passed / 0 failed
+  - `python3 tests/test_safe_writes_b2.py`：37/37 OK
+  - `python3 tests/test_legacy_import_b2.py`：6/6 OK
+  - `python3 tests/test_txn_b3.py`：25/25 OK
+  - `python3 tests/test_txn_b4.py`：16/16 OK
+  - `python3 tests/test_txn_b5.py`：14/14 OK
+  - `tests/test_rc1a_fix2.py`（真实 first-run 前置 runner，en_US.UTF-8）：14 passed / 0 failed
+- 独立元数据对照脚本复用：`python3 verify-clean-b5/run-loop-metadata.py <repo>` 输出 `rc: 0`，6 字段全部存在，`missing: []`。
+- 证据路径：仓库外 `~/workspace/autolearn/security-audit-work/b6-evidence/`（套件日志 `suite-*.log`、`run-loop-metadata-b6.json`、`SHA256SUMS`、runner）。
+- 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。

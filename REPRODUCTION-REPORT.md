@@ -60,3 +60,17 @@
   - `core/transfer.py::freeze_corpus_snapshot`：全树拒绝快照升级时发现其拒绝前已创建目标目录，补齐预检使拒绝零工件。
 - **无害构造与崩溃/并发注入证据：** `tests/test_txn_b5.py`（14 项）使用全新临时目录与无害哨兵，覆盖：未初始化 revoke 遭 first-run 拒绝（rc 2、`regress_failed`、哨兵不变）、失败后重复 revoke 全树不变、畸形/错误/非零 regress、manifest 崩溃（exit 73）重试保留 `regress_pending`、真实 first-run 初始化对照（rc 0、`complete`）；`cmd_step`（cost-gate/normal）、`cmd_cancel`、`append_decision` 崩溃点（exit 73）后下一操作前滚收敛、12 线程并发 `cmd_enqueue` 零丢失、毒化 run `.txn.json` 全树不变；全部 b2 拒绝类别的全树 lstat+SHA-256 快照验证。
 - **仍未覆盖：** 真实断电、存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 跨命名空间/外部副作用残余（R1/R3/R4/R8）、B-14 无锁读者快照、远端克隆/安装验收（无推送审批通道）、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。
+
+## P0-02 b6 续查证据
+
+- **修复前行为（以独立复验 b5 为准，未重放旧漏洞）：** `INDEPENDENT-VERIFICATION-b5.md` §4–§6 与 `verify-clean-b5/`（`independent-checks.json`、`run-loop-metadata-b4.json`/`b5.json`）动态确认：
+  - V5-01：`log_event` 锁外追加与 `cmd_enqueue` 整文件替换并发导致 sentinel 丢失（`event_visible_before_txn_commit=true`, `lost_sentinel=true`）。
+  - V5-02：`_integrity_check` 锁外写（`integrity_write_completed_while_other_thread_holds_run_lock=true`）及 `cmd_create_run`/`cmd_eval`/`cmd_decision_request`/`cmd_run_loop`（frozen 副本、`rounds.jsonl`+`loop_round`）未纳入统一锁或联合日志。
+  - V5-03：`cmd_run_loop` 锁内 `_load_run` 覆盖内存 `ckpt` 导致 6 项初始化元数据全部缺失。
+  - b2 拒绝证据缺口：原 7 个拒绝类别未逐项具备有效全树快照断言；且 `bin/bootstrap.py::layout_workspace` 拒绝前先建 `bin/` 目录留下残留工件。
+- **b6 修复差异：**
+  - `bin/autolearn.py`：`log_event` 纳入 `domain_txn(run_dir)`；`_integrity_check`、`cmd_create_run`、`cmd_eval`、`cmd_run_loop`（初始化 6 元数据 + frozen 副本、`rounds.jsonl`+`loop_round`）纳入 `domain_txn(run_dir)` + `_save_run_txn`；`cmd_decision_request` 与 `cmd_run_loop` 决策请求纳入 `domain_txn(run_dir)`（子目录顺序两次原子写，残余窗口已登记）。
+  - `bin/bootstrap.py`：`layout_workspace` 预检全部目标目录使拒绝零工件。
+  - `core/kpack.py`：`export_pack` docstring 补明首次取锁可创建 `.lock`。
+- **无害构造与崩溃/并发注入证据：** `tests/test_txn_b6.py`（17 项）复用 b5 独立验证的屏障/锁竞争/元数据对照夹具，验证 V5-01 屏障阻塞+预提交可见不丢+崩溃前滚+毒化日志不变、V5-02 `_integrity_check` 锁阻塞+保留 `used`+崩溃前滚及 create/eval/decision_request/rounds 锁与崩溃前滚、V5-03 6 字段在 `checkpoint.json` 全部存在、b2 全部 7 类逐类紧邻全树快照不变（ingest 区分合法回执与受保护区）。
+- **仍未覆盖：** 真实断电、存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 残余（R1/R3/R4/R8、`decision-requests/round-N.json` 与 `events.jsonl` 崩溃窗口、无锁 run 读者）、B-14 无锁域读者与跨命名空间快照、长任务/真实付费副作用/全部插件、远端克隆/安装验收、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。

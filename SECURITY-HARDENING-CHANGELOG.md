@@ -49,4 +49,14 @@
 - `bin/autolearn.py` + `core/decision.py`（B-15）：新增 `_save_run_txn`，将 `cmd_step`（前奏+主体+fatal）、`cmd_enqueue`、`cmd_cancel`、`cmd_expand`、`_apply_proposal`、`cmd_finalize`、`cmd_run_loop` 检查点更新及 `decision.append_decision` 全部纳入 `domain_txn(run_dir, base=BASE)` 与 `atomic_write_many` 联合日志，关闭 R2/R5/R6/R7，明确跨命名空间/外部副作用残余 R1/R3/R4/R8。
 - `core/transfer.py`：`freeze_corpus_snapshot` 在 `safe_mkdir(dest_abs)` 前预检全部源根与单链接普通文件，使拒绝零工件。
 - 文档准确化（7 项）：修正 `FINDINGS.json` B-15 run 锁描述、`LIMITATIONS.md` §16 恢复指引、`cmd_status` 分类（归入 B-15 无锁 run 读者）、补齐 B-14 4 处内置无锁域读者、收窄 R5 事件措辞、修正空域 `export_pack` 措辞与 `test_txn_b4.py` docstring、补明 `bin/doctor.py:308` 基目录创建动作。
-- 回归：`test_txn_b5` 14/14（新，含 b2 全树拒绝快照）、`test_txn_b4` 16/16（补齐真实 first-run 前置，未改期望）、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
+- 回归：`test_txn_b5` 14/14（新，含部分 b2 全树拒绝快照）、`test_txn_b4` 16/16（补齐真实 first-run 前置，未改期望）、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
+
+## P0-02 b6 V5-01/02/03 修复、b2 七类全树拒绝补齐与文档准确化
+
+- `bin/autolearn.py`（V5-01）：`log_event` 纳入 `domain_txn(run_dir, base=BASE)`，消除锁外追加与 `_save_run_txn` 整文件替换 `events.jsonl` 的并发丢事件窗口。
+- `bin/autolearn.py`（V5-02）：`_integrity_check` 全程持 `domain_txn(run_dir)` 锁内读改写保留 `used` 并经 `_save_run_txn` 联合提交恢复与事件；`cmd_create_run`、`cmd_eval`、`cmd_run_loop`（frozen 副本、`rounds.jsonl`+`loop_round`）纳入 `domain_txn(run_dir)` + `_save_run_txn` 联合日志；`cmd_decision_request` 与 `cmd_run_loop` 决策请求纳入 `domain_txn(run_dir)` 串行化（子目录顺序两次原子写，明确登记残余）；文档准确区分单文件锁内原子写与多文件联合日志写。
+- `bin/autolearn.py`（V5-03）：`cmd_run_loop` 锁内 `_load_run` 后重新赋予全部 6 项初始化元数据（`contract_fingerprint`、`executor_version`、`model_label`、`host_mode`、`host_degraded`、`hostcap_probed_at`）并随 `_save_run_txn` 落盘。
+- `bin/bootstrap.py`：`layout_workspace` 预检全部目标目录为非链接目录，拒绝零工件。
+- `core/kpack.py`：`export_pack` docstring 补明首次取锁会创建 `.lock`。
+- 文档准确化：更新 `FINDINGS.json`（`follow_up.open`、B-12 失败分支同步 B-17、B-15 精准范围与残余表）、`LIMITATIONS.md` §16（恢复入口条件前提与锁前提前返回、`regress_pending` 收窄为结果未记录、B-15 单文件/联合日志区分）及全部五份审计文档；保留 b5 既有 7 项已纠正表述不回退。
+- 回归：`test_txn_b6` 17/17（新，含 V5-01/02/03 及 b2 全部 7 类逐类紧邻全树拒绝快照）、`test_txn_b5` 14/14、`test_txn_b4` 16/16、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
