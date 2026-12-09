@@ -2153,16 +2153,19 @@ def cmd_promote(args):
             return 2
     adapter = _load_adapter(domain)
     lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    # Pre-filter without the lock: a refusal, duplicate or non-conflict
-    # failure never reaches the transaction. An admission pass or a
-    # conflict MUST be re-decided on the in-lock content below — the
-    # rows evaluated here could have moved since this read.
+    # Pre-filter without the lock: only a refusal may be decided here —
+    # it writes nothing, claims nothing and may be decided on
+    # pre-recovery state. An admission pass, a conflict AND a duplicate
+    # MUST be decided under the lock: the rows evaluated here could have
+    # moved since this read, and a duplicate verdict only holds on the
+    # post-recovery state — a pending journal must roll forward before
+    # the duplicate is confirmed against the committed manifest.
     decision = _promote_evaluate(domain, lines, args.knowledge_id,
                                  adapter, evidence_verdicts)
-    if decision[0] in ("refuse", "duplicate"):
+    if decision[0] == "refuse":
         print(json.dumps(decision[1], ensure_ascii=False))
-        return 0 if decision[0] == "duplicate" else 2
-    with domain_txn(d, base=BASE):
+        return 2
+    with domain_txn(d, base=BASE) as recovered:
         # Re-read and re-evaluate under the lock: the admission verdict,
         # the conflict set and the CAS revision are all decided on THIS
         # content, and only this decision is acted on.
@@ -2170,7 +2173,11 @@ def cmd_promote(args):
         decision = _promote_evaluate(domain, lines, args.knowledge_id,
                                      adapter, evidence_verdicts)
         if decision[0] == "duplicate":
-            print(json.dumps(decision[1], ensure_ascii=False))
+            out = dict(decision[1])
+            out["zone"] = "VALIDATED"
+            out["revision"] = load_json(mpath).get("revision")
+            out["recovered_journal"] = recovered
+            print(json.dumps(out, ensure_ascii=False))
             return 0
         if decision[0] == "refuse":
             print(json.dumps(decision[1], ensure_ascii=False))
@@ -2329,6 +2336,29 @@ def cmd_quarantine(args):
                           "reason": target["quarantine_reason"]}, ensure_ascii=False))
         return 0
 
+def _revoke_report_state(ddir, kid):
+    """Read back the `revoke-<kid>-<stamp>.json` reports inside `ddir`
+    without mutating anything (used by the duplicate-revoke path). Leaf
+    names are validated against the same rule that generated them; a
+    linked / non-regular or unreadable report is never followed — it is
+    reported in the unreadable list instead. Returns
+    (pending_report_names, unreadable_report_names), both sorted."""
+    pat = re.compile("revoke-" + re.escape(kid) + r"-\d{8}T\d{6}\.json")
+    pending, unreadable = [], []
+    for entry in sorted(Path(ddir).iterdir()):
+        if not pat.fullmatch(entry.name):
+            continue
+        try:
+            with _io._parent(entry, base=BASE) as (fd, leaf):
+                raw = _io._read_regular(fd, leaf)
+            doc = json.loads(raw.decode("utf-8"))
+            if doc.get("status") == "regress_pending":
+                pending.append(entry.name)
+        except Exception:
+            unreadable.append(entry.name)
+    return pending, unreadable
+
+
 def cmd_revoke(args):
     """Revoke a knowledge unit (R4 task 1.7): mark it REVOKED with a reason,
     find dependents (units whose tests / prerequisites / evidence reference
@@ -2356,9 +2386,6 @@ def cmd_revoke(args):
     if target is None:
         print(json.dumps({"ok": False, "error": f"unit not found: {kid}"}, ensure_ascii=False))
         return 2
-    if target.get("zone") == "REVOKED":
-        print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": kid, "zone": "REVOKED"}, ensure_ascii=False))
-        return 0
     # packages that list the unit id
     packages = []
     pkg_dir = BASE / "packages"
@@ -2369,7 +2396,7 @@ def cmd_revoke(args):
                     packages.append(pf.name)
             except Exception:
                 pass
-    with domain_txn(ddir, base=BASE):
+    with domain_txn(ddir, base=BASE) as recovered:
         # Re-read under the lock: rows and zone state checked above may
         # have moved since the pre-check.
         kpath, units = _load_domain_units(domain)
@@ -2381,7 +2408,19 @@ def cmd_revoke(args):
             print(json.dumps({"ok": False, "error": f"unit not found: {kid}"}, ensure_ascii=False))
             return 2
         if target.get("zone") == "REVOKED":
-            print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": kid, "zone": "REVOKED"}, ensure_ascii=False))
+            # A duplicate revoke reports state only: it never re-runs
+            # regress and never rewrites a report — a crash-recovered
+            # transaction still shows its pending reports as pending.
+            pending, unreadable = _revoke_report_state(ddir, kid)
+            print(json.dumps({"ok": True, "duplicate": True,
+                              "knowledge_id": kid, "zone": "REVOKED",
+                              "revision": load_json(mpath).get("revision"),
+                              "recovered_journal": recovered,
+                              "pending_reports": pending,
+                              "unreadable_reports": unreadable,
+                              "regress_status": ("pending" if pending
+                                                 else "none_pending")},
+                             ensure_ascii=False))
             return 0
         dependents = []
         for u in units:

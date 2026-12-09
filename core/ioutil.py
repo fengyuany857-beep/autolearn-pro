@@ -453,22 +453,24 @@ def domain_txn(domain_dir, *, base):
     transaction (a nested acquisition on the same dir by that thread is
     a no-op — a second flock on a second fd would self-deadlock); any
     other thread or process takes its own flock and waits, so
-    cooperating threads and processes are serialized."""
+    cooperating threads and processes are serialized.
+    Yields True iff THIS acquisition rolled a pending journal forward
+    (the value recover_txn returned); a nested same-thread re-entry
+    yields False — no new acquisition means no new recovery."""
     key = str(_absolute(domain_dir))
     me = threading.get_ident()
     held = _TXN_STATE.get(key)
     if held is not None and held[0] == me:
         _TXN_STATE[key] = (me, held[1] + 1)
         try:
-            yield
+            yield False
         finally:
             _TXN_STATE[key] = (me, held[1])
         return
     with safe_lock(Path(domain_dir) / ".lock", base=base):
         _TXN_STATE[key] = (me, 1)
         try:
-            recover_txn(domain_dir, base=base)
-            yield
+            yield recover_txn(domain_dir, base=base)
         finally:
             _TXN_STATE.pop(key, None)
 
