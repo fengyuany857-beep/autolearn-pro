@@ -187,7 +187,7 @@
 
 ### B-16：锁外重复成功绕过恢复（已修，待独立复核）
 
-b7ab78b 时 `cmd_promote` 锁外 `_promote_evaluate` 的 duplicate 分支与 `cmd_revoke` 锁外 REVOKED 分支在进入 `domain_txn` 前返回 `ok/duplicate`；崩溃于 manifest 写入前的重试因此报告成功而不恢复日志。修复（先恢复后判定）：任何成功结果不再在域锁前返回；重复只在 `domain_txn` 内、`recover_txn` 已运行且锁内重读行与 manifest 后报告。`domain_txn` 现在 yield 本次获取是否前滚了日志（同线程嵌套 yield False）；输出携带 `recovered_journal` 与锁内 `revision`。锁前拒绝（unit not found、admission 拒绝、QUARANTINED/REVOKED-for-promote、imported）不变：rc 2、零写入、不声称状态收敛，且因运行在恢复之前可能按恢复前状态判定（如某单位的 commit 日志仍 pending 时 promote 可答“unit not found”，直到任一 domain_txn 运行）——这是登记的边界而非成功声明，保留它使日志叶毒化时拒绝仍能作答（b2 `test_promote_refusal_paths`）。新增 fail-closed：日志不可验证或被毒化时，重复 promote/revoke 现在以 `WorkspacePathError` 失败而非报告成功。
+b7ab78b 时 `cmd_promote` 锁外 `_promote_evaluate` 的 duplicate 分支与 `cmd_revoke` 锁外 REVOKED 分支在进入 `domain_txn` 前返回 `ok/duplicate`；崩溃于 manifest 写入前的重试因此报告成功而不恢复日志。修复（先恢复后判定）：任何成功结果不再在域锁前返回；重复只在 `domain_txn` 内、`recover_txn` 已运行且锁内重读行与 manifest 后报告。`domain_txn` 现在 yield 本次获取是否前滚了日志（同线程嵌套 yield False）；输出携带 `recovered_journal` 与锁内 `revision`。锁前拒绝（unit not found、admission 拒绝、QUARANTINED/REVOKED-for-promote、imported）不变：rc 2、零写入、不声称状态收敛，且因运行在恢复之前可能按恢复前状态判定（如某单位的 commit 日志仍 pending 时 promote 可答“unit not found”，直到任一 domain_txn 运行）——这是登记的边界而非成功声明，保留它使日志叶毒化时拒绝仍能作答（b2 `test_promote_refusal_paths`）。新增 fail-closed：日志不可验证或被毒化时，重复 promote 现在以 `WorkspacePathError` 失败而非报告成功；重复 revoke 在 b7ab78b 已因锁前对 `.txn.json` 的 `check_write_target` 拒绝，b4 仍拒绝（基线 `test_revoke_duplicate_poisoned_journal_fails_closed` 通过，非本轮新增修复）。
 
 ### 三态区分（任何文档不得合并）
 
@@ -223,7 +223,7 @@ run 写入方与锁：`create_run`（contract/ledger/checkpoint 三个独立原�
 
 | # | 不一致 | 触发 | 用户如何察觉 |
 |---|---|---|---|
-| R1 | 条目被执行两次（适配器副作用或模型调用重复） | 适配器已跑、最终检查点未存时进程死亡；下一 step 重排 `in_progress` | `recovered` 事件“in-progress step … re-queued”；同一条目在 completed_steps/events 出现两次 |
+| R1 | 条目被执行两次（适配器副作用或模型调用重复） | 适配器已跑、最终检查点未存时进程死亡；下一 step 重排 `in_progress` | `recovered` 事件“in-progress step … re-queued”（首次执行未写入 completed_steps，其 `step` 事件也在检查点保存之后，故不会出现两条记录）；若首次执行已提交知识，重跑时出现 `commit_duplicate` 事件 |
 | R2 | 预算多计一步（保守：更早终止） | ledger 已存、检查点未存间死亡，再经 R1 | `ledger.used.steps` > `checkpoint.step_index`（无撕裂时两者相等：普通与 cost-gate 步均 +1） |
 | R3 | 预算少计（首次执行的 steps/calls/executor_s 丢失） | 适配器已跑、ledger 未存间死亡，R1 重跑只计一次 | ledger 单独不可见；`recovered` 事件意味着计数器每次崩溃最多少计一次执行 |
 | R4 | run 的 `knowledge_committed` 永久缺一个已在域中的单位 | commit_knowledge 域事务后、检查点保存前死亡；重执行时 commit 为 `duplicate` 且按 R5 规则不追加 | 有 run 创建但不在 `knowledge_committed` 的域行；finalize/report 的 goal 覆盖可能低报 |

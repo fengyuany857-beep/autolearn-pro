@@ -39,6 +39,6 @@
 ## P0-02 b4 锁内重复判定与日志前滚
 
 - `core/ioutil.py`：`domain_txn` yield 本次获取是否前滚了 pending 日志（`recover_txn` 返回值；同线程嵌套 yield False）。
-- `bin/autolearn.py`：`cmd_promote` 锁前筛选只短路 refuse——duplicate 落入 `domain_txn`，前滚后锁内重读重判，输出 `recovered_journal` 与锁内 manifest revision；`cmd_revoke` 删除锁外 REVOKED 提前返回，锁内重复分支只报告状态（`pending_reports`/`unreadable_reports`/`regress_status`），不跑 regress、不改写报告。锁前拒绝不变（rc 2、零写入、可按恢复前状态判定）；毒化/不可验证日志上的重复改为 `WorkspacePathError` fail-closed（B-16）。
+- `bin/autolearn.py`：`cmd_promote` 锁前筛选只短路 refuse——duplicate 落入 `domain_txn`，前滚后锁内重读重判，输出 `recovered_journal` 与锁内 manifest revision；`cmd_revoke` 删除锁外 REVOKED 提前返回，锁内重复分支只报告状态（`pending_reports`/`unreadable_reports`/`regress_status`），不跑 regress、不改写报告。锁前拒绝不变（rc 2、零写入、可按恢复前状态判定）；毒化/不可验证日志上的重复 promote 改为 `WorkspacePathError` fail-closed（B-16；重复 revoke 在基线已由锁前 `check_write_target` 拒绝）。
 - B-15 run 级跨文件一致性处置为 BOUNDED 残余（b4 不改代码；R1–R8 不一致表与“每个 run 一个驱动、崩溃后查 R2/R5/R7”的用户指引见 `SECURITY-AUDIT.md`）；B-14 读者边界措辞确认（锁内/无锁读者清单、跨命名空间注记、取锁可创建 `.lock` 并前滚）。
 - 回归：`test_txn_b4` 16/16（新）、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（runner）14/0；`b7ab78b` 基线克隆上 `test_txn_b4` 4 错误 + 1 失败。P0-02 不关闭：修复侧验证非独立验收，远端验收未执行。

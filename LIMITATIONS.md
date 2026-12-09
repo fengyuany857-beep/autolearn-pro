@@ -380,9 +380,9 @@ C group + coordinator re-run 2026-12-08 — see `CHANGELOG.md`
   a report keeps saying `regress_pending` as an audit record that the
   post-revoke regress summary was never captured. To re-validate,
   run `autolearn regress --domain <d>` yourself — it writes its own
-  regress report and does not flip the revoke report. A promote or
-  revoke over an unverifiable/poisoned `.txn.json` now fails closed
-  instead of reporting success.
+  regress report and does not flip the revoke report. A duplicate
+  promote over an unverifiable/poisoned `.txn.json` now fails closed
+  instead of reporting success (a duplicate revoke already refused it).
 - **Pre-lock refusals can be answered on pre-recovery state.** A
   refusal (rc 2: unit not found, admission refusal,
   QUARANTINED/REVOKED/imported) is decided before the domain lock so
@@ -392,8 +392,9 @@ C group + coordinator re-run 2026-12-08 — see `CHANGELOG.md`
   run any domain command once (recovery happens under the lock) and
   retry the check.
 - **Run state is not transactional (B-15, accepted residual).** A
-  crash mid-step can double-execute an item (a `recovered` event and
-  the item appearing twice in `completed_steps`), skew the budget
+  crash mid-step can double-execute an item (signalled by a `recovered`
+  event; the first execution is not recorded in `completed_steps`, and
+  a `commit_duplicate` event appears if it had already committed), skew the budget
   (`ledger.used.steps` ≠ `checkpoint.step_index`), drop a committed
   unit from the run's `knowledge_committed`, or lose an audit event —
   and concurrent commands on the same run can overwrite each other.
