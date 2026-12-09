@@ -178,3 +178,77 @@
 - 新测试 `tests/test_txn_b3.py` 25 项：修复后 25 OK（`suite-test_txn_b3.log`）；在 `305f2a0` 克隆上 22 失败 / 3 通过（`baseline-test_txn_b3.log`；通过项为同线程嵌套、合法晋升、不存在域不被创建——行为本就未变）。
 - `crash-matrix.json`（`crash_matrix.py`/`cm_child.py` 生成）：fixed 11/11 PASS。baseline：manifest 写入点 5 个操作均撕裂（commit 行 [1,2]/manifest 1；link/promote/regress/revoke 知识已变而 manifest 未增，regress/revoke 无报告）；`.txn.json` 注入点在基线上不可达——基线不写日志，注入未触发（`injection_reached=false`，操作正常完成；早期记录中该格子的 exit 1 是驱动脚本收尾缺陷：op 完成后落入 unknown-op 分支，非基线行为，已修正），其“FAIL: no journal protection”含义是“基线没有日志保护”，不是该点发生撕裂；revoke 报告改写点在基线上无 pending 报告。
 - 旧套件：`test_safe_writes` 15 OK；`test_security_kpack` 66/0；`test_safe_writes_b2` 37 OK；`test_legacy_import_b2` 6 OK；`test_rc1a_fix2`（first-run 前置 runner，en_US.UTF-8）14/0。旧测试未改。
+
+## P0-02 b4 续查：锁内重复判定与日志前滚（未关闭）
+
+续查基线为 `b7ab78b`。P0-02 仍未关闭：本轮为修复侧自验，非独立验收。修复前反例证据为 `INDEPENDENT-VERIFICATION-b3.md` §4.1（SHA-256 cd6f138b…d5f8）及 `verify-clean-b3/evidence/retry-checks.{log,json}`：manifest 写入点前崩溃后，同命令重试返回退出 0 `{"ok":true,"duplicate":true}`，而 `.txn.json` 仍在、manifest 仍为 1。本轮另在 `b7ab78b` 干净克隆（`git clone --no-local` + detached checkout，目录 `b4-evidence/baseline-b7ab78b/`）上复制 `tests/test_txn_b4.py` 原样运行：16 项中 4 错误 + 1 失败（`baseline-test_txn_b4.log`；错误为 A/B manifest 崩溃重试与两个无崩溃重复用例——基线输出无 `recovered_journal`/`revision` 字段；失败为毒化日志的 promote 重复仍返回锁前成功——revoke 毒化日志在基线上已 fail-closed，靠锁前 `.txn.json` 预检；日志点重试用例在基线上也通过：注入退出发生在日志叶写入时，域文件无变化，重试正常完成，不构成缺陷证据）。
+
+**b3 更正注记：** b2/b3 文中“拒绝路径不产生任何工件”与 export“自身不写域”是按内容计的说法。合法加锁的拒绝/读取路径仍可能创建 `.lock` 并前滚残存 `.txn.json`——文件系统并非完全未触；“export 不写域”指不添加自身内容，不指文件系统不变。历史原文保留，表述按此更正。
+
+### B-16：锁外重复成功绕过恢复（已修，待独立复核）
+
+b7ab78b 时 `cmd_promote` 锁外 `_promote_evaluate` 的 duplicate 分支与 `cmd_revoke` 锁外 REVOKED 分支在进入 `domain_txn` 前返回 `ok/duplicate`；崩溃于 manifest 写入前的重试因此报告成功而不恢复日志。修复（先恢复后判定）：任何成功结果不再在域锁前返回；重复只在 `domain_txn` 内、`recover_txn` 已运行且锁内重读行与 manifest 后报告。`domain_txn` 现在 yield 本次获取是否前滚了日志（同线程嵌套 yield False）；输出携带 `recovered_journal` 与锁内 `revision`。锁前拒绝（unit not found、admission 拒绝、QUARANTINED/REVOKED-for-promote、imported）不变：rc 2、零写入、不声称状态收敛，且因运行在恢复之前可能按恢复前状态判定（如某单位的 commit 日志仍 pending 时 promote 可答“unit not found”，直到任一 domain_txn 运行）——这是登记的边界而非成功声明，保留它使日志叶毒化时拒绝仍能作答（b2 `test_promote_refusal_paths`）。新增 fail-closed：日志不可验证或被毒化时，重复 promote/revoke 现在以 `WorkspacePathError` 失败而非报告成功。
+
+### 三态区分（任何文档不得合并）
+
+1. **重复成功（无需恢复）：** 单位已 VALIDATED/REVOKED 且无 pending 日志：`duplicate:true, recovered_journal:false`，零写入。
+2. **重试完成日志恢复：** 重试的 `domain_txn` 前滚了崩溃事务（`recovered_journal:true`），之后 manifest=日志化 revision、无 `.txn.json`。这只完成域事务。
+3. **revoke 回归后完成：** 只有未崩溃的原始 revoke 到达此态——它在锁外运行 regress 子进程并把报告改写为 `status: complete`。重复 revoke 不运行 regress、不改写报告，只列出该 id 的 `regress_pending` 报告（`pending_reports`、`regress_status:"pending"`）；报告保留 `regress_pending` 作为“回归摘要从未捕获”的审计记录。操作者可运行 `autolearn regress --domain <d>` 重新校验，但那写自己的 regress 报告、不翻转 revoke 报告。未变的静态限制：原始 revoke 置 `complete` 时不检查 regress 子进程返回码。[STATIC]
+
+### b4 写入点登记表（promote/revoke 行更新）
+
+| 入口 | 目标路径来源 | 信任边界 | 现有防护 | b4 修复方式 | 对应测试 |
+|---|---|---|---|---|---|
+| `cmd_promote`（重复判定） | 域 ID、知识 ID；`knowledge.jsonl`、`manifest.json` | 锁外评估可基于恢复前撕裂态 | b3 `_promote_evaluate` 锁内重判 | 锁前筛选只短路 refuse；duplicate 落入 `domain_txn`，前滚后锁内重读重判；输出 `recovered_journal` + 锁内 manifest revision | `RetryRecoveryTests.test_promote_retry_after_manifest_crash`、`JournalPointRetryTests.test_promote_retry_after_journal_point_crash`、`LegitDuplicateTests.test_promote_duplicate_no_crash`、`PoisonedJournalDuplicateTests.test_promote_duplicate_poisoned_journal_fails_closed` |
+| `cmd_revoke`（重复判定） | 域 ID、命名空间知识 ID、`revoke-<kid>-<stamp>.json` 报告 | 同上 | b3 锁内 REVOKED 分支 | 删除锁外 REVOKED 提前返回；锁内重复分支只报告状态：锁内 manifest revision、`recovered_journal`、按既有叶名规则校验并 no-follow 读取的 `pending_reports`/`unreadable_reports`、`regress_status`；不跑 regress、不改写报告 | `RetryRecoveryTests.test_revoke_retry_after_manifest_crash`、`JournalPointRetryTests.test_revoke_retry_after_journal_point_crash`、`LegitDuplicateTests.test_revoke_duplicate_no_crash`、`PoisonedJournalDuplicateTests.test_revoke_duplicate_poisoned_journal_fails_closed` |
+
+### 临时/未迁移写入点登记（b4 登记，未迁移）
+
+| 写入点 | 路径来源 | 信任边界 | 防护 | 处置 |
+|---|---|---|---|---|
+| `bin/doctor.py` ~L195-197 `probe.pdf` write_bytes（及 pdftotext 的 probe.txt） | `tempfile.TemporaryDirectory(prefix="doctor-paper-")` | 系统临时目录，独占 mkdtemp 0700 | 独占随机目录名；非受管命名空间路径 | 未迁移；独占临时根内的普通写 |
+| `bin/doctor.py` ~L226、~L275 媒体/视频探测 | TemporaryDirectory doctor-media-/doctor-video- | 同上 | 同上 | 未迁移 |
+| `bin/doctor.py` ~L309-325 工作区内 `.doctor-` 探测目录 | TemporaryDirectory(dir=base) | 工作区 | `atomic_write_text`（base=探测目录） | 独占临时目录内的受管写 |
+| `core/hostcap.py` ~L101、`core/firstrun.py` ~L461 | 工作区内 TemporaryDirectory | 工作区 | 独占目录；不 rmtree 既有路径 | 登记 |
+| `bin/check_isolation.py` ~L262 `dummy-answers.json` write_text | `tempfile.TemporaryDirectory(prefix="r5-grader-")` | 系统临时 | 独占 mkdtemp | 未迁移 |
+| run.sh/脚本 shell TRACE 重定向、解释器 `__pycache__`、外部工具自身写（pdftotext、ffmpeg 等） | 工具控制 | 应用之外 | 应用层无 | 不覆盖；不声明 |
+
+b2 共享助手测试覆盖助手层与部分入口，不是逐写入点 × 链接类型矩阵。
+
+### B-15 处置：BOUNDED 残余风险（b4 不改代码，登记边界）
+
+结论：b4 对 B-15 不做代码修改。run 状态不是事务：覆盖 checkpoint+ledger+events 及 step 内域提交（另一命名空间、另一把锁）的 run 日志属于重设计，超出本轮“不做新功能”的范围。记为残余风险，边界如下（全部 [STATIC]：`bin/autolearn.py` b7ab78b 源码阅读；未跑长任务、未执行付费调用）。
+
+run 写入方与锁：`create_run`（contract/ledger/checkpoint 三个独立原子文件）；`cmd_step` 前奏（run 锁外、锁前 `_load_run`：in_progress 重排、恢复、cancelled→TERMINATED、预算耗尽、空队列检查点保存；cost-gate 拒绝先存 ledger 再存 checkpoint 再追加事件；lease.json 读/删/写）；`cmd_step` 主体（run `.lock` 内：重读、带 `in_progress` 存检查点、跑适配器（可有外部副作用）、commit_knowledge/link/counterexample（各自域 `domain_txn`）、存 ledger、存检查点、追加事件；异常处理在锁释放后重载并保存检查点）；`cmd_enqueue`、`cmd_cancel`、`cmd_expand`、`_apply_proposal`、`run_loop`（检查点保存、ledger/contract 篡改恢复、rounds.jsonl 追加、子进程）：无 run 锁；`record_decision`：`.decisions.lock`（与 run `.lock` 不同）下两个追加无日志；`cmd_finalize`：唯一另一个 run `.lock` 持有方，锁内加载判定——修复自身陈旧读，但不是 run 事务。
+
+| # | 不一致 | 触发 | 用户如何察觉 |
+|---|---|---|---|
+| R1 | 条目被执行两次（适配器副作用或模型调用重复） | 适配器已跑、最终检查点未存时进程死亡；下一 step 重排 `in_progress` | `recovered` 事件“in-progress step … re-queued”；同一条目在 completed_steps/events 出现两次 |
+| R2 | 预算多计一步（保守：更早终止） | ledger 已存、检查点未存间死亡，再经 R1 | `ledger.used.steps` > `checkpoint.step_index`（无撕裂时两者相等：普通与 cost-gate 步均 +1） |
+| R3 | 预算少计（首次执行的 steps/calls/executor_s 丢失） | 适配器已跑、ledger 未存间死亡，R1 重跑只计一次 | ledger 单独不可见；`recovered` 事件意味着计数器每次崩溃最多少计一次执行 |
+| R4 | run 的 `knowledge_committed` 永久缺一个已在域中的单位 | commit_knowledge 域事务后、检查点保存前死亡；重执行时 commit 为 `duplicate` 且按 R5 规则不追加 | 有 run 创建但不在 `knowledge_committed` 的域行；finalize/report 的 goal 覆盖可能低报 |
+| R5 | 审计缺口：状态变更已持久化但缺其事件 | 保存与随后的 `log_event` 追加之间死亡（事件总在保存之后） | len(completed_steps) > `step`+`cost_gate_refused` 事件数 |
+| R6 | 丢失更新：并发写者覆盖更新的 checkpoint/ledger（丢失 enqueue、丢失已完成步、cost-gate 对写回滚 ledger、in-flight step 覆盖 cancel 态） | 同一 run 上同时两个命令，如 run-loop 或另一 step 活跃时手动 step/enqueue/expand/cancel；单个 run-loop 顺序驱动其子进程不自竞 | step_index/ledger 不符、队列项缺失，或 `cancelled` 标记存在而检查点称 ACTIVE（标记仍阻止下一 step） |
+| R7 | decisions.jsonl 有记录而无 DECISIONS.md 条目（或只有标题） | 两个追加之间死亡 | jsonl 行数 ≠ `## Round` 标题数 |
+| R8 | 陈旧 lease.json | step 期间死亡 | 由 pid 活性检查处理；pid 复用可在过期（600 s）前阻塞 stepping |
+
+未声明：超出 fsync 的断电顺序保证，或 run 文件构成一致快照的任何保证。用户指引：每个 run 只用一个驱动（不在同一 run 上并发命令）；任何崩溃后先按 R2/R5/R7 核对再依赖预算或审计完整性。
+
+### B-14 读者边界（b4 措辞确认，无快照机制）
+
+保证仅单文件原子替换；无版本快照或原子指针，也不声明。锁内域读者（先前滚日志再一致读知识+manifest）：export_pack（域目录存在时）、cmd_apply、及 commit/link/promote/quarantine/regress/revoke/import/counterexample/publish 的锁内重读。无锁域读者（atomic_write_many 期间可见 `[new,old]`，或崩溃后至下一 domain_txn 前的撕裂态）：cmd_knowledge、cmd_status、cmd_expand、cmd_audit、cmd_retest_pack、cmd_report、decision.load_committed_units、cmd_step 的实践 id 命名读、promote/revoke/quarantine 的锁前拒绝筛选、及任何外部工具。跨命名空间：即使锁内读者也不快照 runs/ 或 seeds/——promote admission 用的 `_passed_step_index`/`_seed_index` 无 run 锁读 run 检查点与种子；export 的知识+manifest 快照不是 runs/seeds 或整包证据的快照。取锁可创建 `.lock` 并前滚 pending 日志：“export 不写域”指不加自身内容，不指文件系统未触。
+
+### b4 拒绝证据登记
+
+b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵的递归 lstat 快照重跑（类型、sha256、size、mode、mtime_ns、ino、nlink、链接目标；根目录 inode 本身不记录），前后必须完全相等；拒绝路径合法加锁的用例在 setup 中先跑一次空 `domain_txn` 预建 `.lock` 并在 docstring 声明。全树用例：`test_row_replaced_under_lock_refused`、`test_imported_from_inserted_under_lock_refused`、`test_many_from_non_holder_thread_refused`、`test_export_pack_bad_domain_id_writes_nowhere`（逐个坏 id）、`test_export_absent_domain_not_created`（export 输出 zip 导向快照外目录——创建该输出是合法写）、`test_promote_prelock_refusal_full_snapshot`、`test_revoke_unit_not_found_full_snapshot`，及两个毒化日志 fail-closed 用例。b2 拒绝用例（`tests/test_safe_writes_b2.py`）未升级：保留其原证据形式——哨兵 `_snap`（字节、sha256、mode、size、mtime_ns、ino、nlink）、选定文件 `_snap`、目录 `_listing`（仅名称与类型；清单不证明内容），按此登记而非声称为全树。
+
+### b4 证据（仓库外 `~/workspace/autolearn/security-audit-work/b4-evidence/`）
+
+- 新测试 `tests/test_txn_b4.py` 16 项：修复后 16/16 OK（`suite-test_txn_b4.log`）；`b7ab78b` 基线克隆上 4 错误 + 1 失败（`baseline-test_txn_b4.log`，明细见上）。
+- `retry-matrix.json`（`retry_matrix.py` 生成）：promote/revoke × manifest/.txn.json 崩溃点——manifest 点：exit 73、重试 rc 0、duplicate、`recovered_journal:true`、manifest 2、无日志、revoke 报告仍 `regress_pending`；`.txn.json` 点：重试 rc 0、全新非重复完成、manifest 2、revoke 报告 `complete`。
+- 旧套件：`test_safe_writes` 15 OK；`test_security_kpack` 66/0；`test_safe_writes_b2` 37 OK；`test_legacy_import_b2` 6 OK；`test_txn_b3` 25 OK；`test_rc1a_fix2`（first-run 前置 runner，en_US.UTF-8——first-run 的“no”回答按英文解析）14/0。旧测试未改。
+- `tree_snapshot` 记录每个根下全部条目（lstat）；`test_export_absent_domain_not_created` 的 export 输出 zip 在快照之外的独立临时目录，因为创建该输出是合法写。
+
+### b4 不在本轮范围（不变，不声称已修）
+
+同 UID 攻击者（锁替换、挂载/目录迁移、检查后新增硬链接）——应用层设计无法抵抗，不声称消除全部 TOCTOU；GP-002 正式审计（加载通道只对 Muse 主代理存在，不由 Devin 执行，非修复缺口）；远端克隆/安装验收（无合规 GitHub 写批准通道，未推送任何东西）。run 级跨文件一致性按上文 B-15 处置为 BOUNDED 残余。

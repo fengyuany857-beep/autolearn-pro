@@ -49,3 +49,13 @@
 - 基线对照：`305f2a0` 干净克隆上同一份 `test_txn_b3.py` 为 22 失败 / 3 通过（`baseline-test_txn_b3.log`）。
 - `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
 - 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。
+
+## b4 防御回归（修复侧，仍非独立验收）
+
+- `python3 tests/test_txn_b4.py`：16/16 通过（新增；A/B manifest 崩溃同命令重试恢复、C 日志点重试如实记录、D 无崩溃合法重复零写入、E 合法首跑、F 毒化日志 fail-closed、G 全树快照拒绝矩阵）。
+- `python3 tests/test_safe_writes.py`：15/15；`python3 tests/test_security_kpack.py`：66 通过 0 失败；`python3 tests/test_safe_writes_b2.py`：37/37；`python3 tests/test_legacy_import_b2.py`：6/6；`python3 tests/test_txn_b3.py`：25/25。
+- `tests/test_rc1a_fix2.py`：经外部 runner（`b4-evidence/legacy-initialized.py`，复制自 `b3-evidence`；LC_ALL/LANG=en_US.UTF-8——first-run 的“no”回答按英文解析，C.UTF-8 下无效回答退出）为 14 通过 0 失败。
+- 基线对照：`b7ab78b` 干净克隆上同一份 `test_txn_b4.py` 为 16 项中 4 错误 + 1 失败（`baseline-test_txn_b4.log`）。
+- `git diff --check` 与 `python3 -m json.tool FINDINGS.json` 通过；提交前清理全部 `__pycache__`。
+- 证据路径：仓库外 `~/workspace/autolearn/security-audit-work/b4-evidence/`（套件日志 `suite-*.log`、`retry-matrix.json`、基线克隆与日志、runner）。
+- 未在旧提交上重放越界写入；崩溃注入只用 `os._exit` 于受管写点。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行。

@@ -362,3 +362,54 @@ C group + coordinator re-run 2026-12-08 — see `CHANGELOG.md`
    not ask per-component, and it does not collect any other
    authorization (fees, data scope, external actions still need their
    own authorization, as before).
+
+## 16. Duplicate promote/revoke, crash recovery, and reader boundaries (P0-02 b4)
+
+- **A `duplicate:true` answer now reports recovery, and it is not the
+  same thing as a completed revoke.** Re-running `promote` on an
+  already-VALIDATED unit or `revoke` on an already-REVOKED unit prints
+  `duplicate:true` with a `recovered_journal` flag. `false` means a
+  plain duplicate — nothing was written. `true` means a previous
+  operation had crashed mid-transaction and this call first rolled its
+  journal forward: the manifest is now at the journaled revision and
+  no `.txn.json` remains. That completes the *domain* transaction
+  only — for a revoke it does **not** run `regress`. A duplicate
+  revoke never re-runs regress and never rewrites a report; it lists
+  any `revoke-<id>-*.json` reports still at `status: regress_pending`
+  in `pending_reports` and sets `regress_status` to `"pending"`. Such
+  a report keeps saying `regress_pending` as an audit record that the
+  post-revoke regress summary was never captured. To re-validate,
+  run `autolearn regress --domain <d>` yourself — it writes its own
+  regress report and does not flip the revoke report. A promote or
+  revoke over an unverifiable/poisoned `.txn.json` now fails closed
+  instead of reporting success.
+- **Pre-lock refusals can be answered on pre-recovery state.** A
+  refusal (rc 2: unit not found, admission refusal,
+  QUARANTINED/REVOKED/imported) is decided before the domain lock so
+  it still answers when the journal leaf is poisoned — but it writes
+  nothing and may reflect the state before a pending journal is rolled
+  forward. If a unit should exist but `promote` says "unit not found",
+  run any domain command once (recovery happens under the lock) and
+  retry the check.
+- **Run state is not transactional (B-15, accepted residual).** A
+  crash mid-step can double-execute an item (a `recovered` event and
+  the item appearing twice in `completed_steps`), skew the budget
+  (`ledger.used.steps` ≠ `checkpoint.step_index`), drop a committed
+  unit from the run's `knowledge_committed`, or lose an audit event —
+  and concurrent commands on the same run can overwrite each other.
+  Guidance: **one driver per run** — never run step/enqueue/expand/
+  cancel/run-loop against the same run at once; after any crash,
+  check `ledger.used.steps` vs `checkpoint.step_index`,
+  `len(completed_steps)` vs `step`/`cost_gate_refused` event counts,
+  and decisions.jsonl lines vs `## Round` headers before trusting
+  budgets or audit completeness.
+- **Reader boundary (B-14).** Only single-file atomic replace is
+  guaranteed. `export-pack`, `apply`, and the in-lock re-reads of the
+  writing commands see a consistent knowledge+manifest pair (they roll
+  a pending journal forward first); every other reader — `knowledge`,
+  `status`, `expand`, `audit`, `retest-pack`, `report`,
+  `load_committed_units`, external tools — can momentarily see a torn
+  cross-file state mid-transaction or after a crash until the next
+  domain command runs. Taking the domain lock can create `.lock` and
+  roll a journal forward, so "export writes nothing" means it adds no
+  content of its own, not that the filesystem is untouched.
