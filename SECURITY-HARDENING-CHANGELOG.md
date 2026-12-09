@@ -19,3 +19,10 @@
 - 本地知识提交、状态修改、实践证据回写及包导入改用逐级不跟随链接的描述符操作。锁不再截断既有文件，追加检查已打开对象，替换使用独占暂存及同目录重命名。
 - 受管 CLI 的运行记录、合约、备份、检查点、种子、报告和删除路径，以及部分适配器与首次启动写入，共用安全原语。受管目标遇到链接、非普通文件或不支持的宿主原语时拒绝。
 - 这不是工作区沙箱或跨文件事务。外部工具输出、安装/探测布局、显式导出及开发工具仍有未迁移路径；完整清单及回归缺口见审计和回归报告。P0-02 不关闭。
+
+## P0-02 b2 域事务与写入清单收敛
+
+- `core/ioutil.py` 新增 `domain_txn`（`.lock` flock + 进程内重入守卫 + `recover_txn` 日志前滚）与 `atomic_write_many`（`.txn.json` 日志化多文件原子提交）；`safe_stage_dir`/`import_staged_file` 承载第三方工具输出；`write_explicit_*` 服务操作者显式输出；`safe_copy_file` 替换 copy2。
+- `import_pack` 的知识/证据/manifest 三文件在域锁内日志化提交；本地 commit、反例/通过记录回写及 promote/quarantine/revoke/regress/publish/finalize 全部进入域事务，读在锁内重读、校验留在锁前（拒绝零工件）。
+- 残余清单收敛：ingest 第三方输出入暂存只导入单链接普通文件产物；bootstrap/export_pack/freeze_corpus_snapshot/intent/doctor --out/grade_* json_out/check_score/开发资产脚本/check_isolation/run.sh heredoc 全部接入受管层；`$TRACE` 重定向、`mkdtemp`/`rmtree`、Doctor `TemporaryDirectory` 探测分类为独占临时目录保留。顺带修复 `bin/doctor.py` `main()` 中 `write_explicit_text` 的 NameError。
+- 回归：`test_safe_writes` 15/15、`test_security_kpack` 66/66、新增 `test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6；其余旧套件失败与修复前逐项相同（环境性，非证据）。P0-02 不关闭：修复侧验证非独立验收，远端干净克隆与安装验收未执行，远端 head 仍为 `df4845c`。

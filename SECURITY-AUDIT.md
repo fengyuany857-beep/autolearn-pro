@@ -85,3 +85,51 @@
 3. 核查旧工作区中已导入的高信任知识，制定来源真实、授权明确的撤销政策；不要将可见题库或泄漏比较计数作为盲测证据（B-06、C-01）。
 4. 由项目权利人确认 LICENSE、第三方材料再分发权限；清查跟踪内容、归档包及 Git 历史中的敏感资料、私有路径和历史测试污染（C-02、C-03）。本分支未擅自删除有效资产。
 5. 完成隔离的既有套件、不同宿主环境/真实用户路径和 Muse 独立验收；外部原冻结包未访问。即使后续验收通过，合并、再冻结和公开发布仍须用户授权。
+
+## P0-02 b2 续查：事务与残余写入边界（未关闭）
+
+续查基线为 `2f43c8f`（在其祖先 `df4845c` 之上）。P0-02 仍未关闭：修复侧验证不构成 Muse 的独立验收；本轮后的状态为 PARTIAL，待独立复验与远程安装验收。修复前行为的唯一引用为独立验证目录中的 `INDEPENDENT-VERIFICATION.md` 与 `verify-clean/evidence/local-leaf-final.log`；本轮未在旧提交上重放越界写入。
+
+### b2 写入点清单
+
+下表按 b2 轮静态 `rg` 清单（bin/core/adapters/blind/examples 中的 `write_text|write_bytes|open(..w/a)|ZipFile(..w)|copy2|mkdir|makedirs|ET.write|json.dump|shell 重定向`）逐项记录入口、目标来源、信任边界、修复前防护、修复方式与对应测试。共享同一写入层的入口归并在同一行。
+
+| 入口 | 目标路径来源 | 信任边界 | 修复前防护 | 修复方式 | 对应测试 |
+|---|---|---|---|---|---|
+| `bin/autolearn.py:cmd_ingest`（local/audio）、随仓适配器 `generic_research.py`、`jrpg_orchestration.py` | 经 `identifier` 检查的种子 ID 与固定叶名；`seeds/` 内 `extracted.txt`、`seed.json`、`cues.json` | 种子 ID 来自 CLI/适配器，叶名固定；域目录不可信 | 目标名预检 | `atomic_write_text`（base=BASE） | `IngestTests.test_local_ingest`、`test_audio_ingest_fake_tools` |
+| `cmd_ingest`、`_video_multimodal` 第三方工具输出 | `pdftotext`、`yt-dlp`、`ffmpeg` 的输出路径参数；产物名 `paper.txt`、`sub-*.vtt`、`frame-*.jpg`、`audio-sample.wav` | 外部进程继承宿主权限，其写入路径 Python 预检管不到 | 无（工具直接写目标目录） | `safe_stage_dir` 独占暂存目录承载全部工具输出；`import_staged_file` 仅导入 `O_NOFOLLOW` 单链接普通文件的预期产物，其余随暂存目录清理 | `IngestTests.test_paper_ingest_fake_pdftotext`、`test_paper_ingest_symlinked_product_refused`、`test_video_ingest_fake_tools`、`test_video_ingest_symlinked_subtitle_refused`、`StageDirTests` |
+| `commit_knowledge`、`_record_counterexample`、`_link_passed_test_to_base`、`cmd_quarantine`、`cmd_revoke`、`cmd_regress`、`cmd_publish`、`cmd_promote`（含冲突隔离）、`cmd_finalize` | 域 ID/知识 ID；`domains/` 内 `knowledge.jsonl`、`manifest.json`、报告与 `.lock` | 域目录内文件不可信 | 域边界 + 各命令不等的叶预检；直接覆盖 | 全部进入 `domain_txn`（`.lock` flock + 进程内重入深度）；读在锁内重读；预检/版本检查仍在锁前，拒绝不产生文件 | `DomainCmdTests`（合法写入及链接/毒化 journal 拒绝）、`TxnTests.test_reentrant_txn_no_deadlock` |
+| `core/kpack.py:import_pack` | 经验证的目标域标识符；`knowledge.jsonl`、`manifest.json`、`imported_pack_evidence.json` | 包内容不可信，目标域标识符经校验 | 严格包校验 + 逐文件原子替换，无锁 | `domain_txn` 内 `atomic_write_many`（`.txn.json` 日志，崩溃后下一域操作前滚）；修订在锁内复查 | `ImportRejectionTests`（链接叶、链接域、修订冲突、坏包的哨兵/清单不变）、`ConcurrentDomainTests`、`TxnTests.test_roll_forward_after_each_crash_point`、`test_corrupt_journal_fails_closed`、既有 `test_security_kpack.py` 66 项 |
+| `bin/bootstrap.py:layout_workspace` | 操作者授权的 `--source` 与工作区 | 源码树半可信，目标父目录不可信 | 已存在即跳过的 copy2/mkdir | `safe_mkdir` + `safe_copy_file`（base=解析后的工作区根）；父目录链接拒绝，既有叶（含符号链接）仍跳过 | `WriterMigrationTests.test_bootstrap_layout` |
+| `core/kpack.py:export_pack` | 操作者显式 `--out` | 目标目录为操作者选择 | 直接 `ZipFile(out,'w')` | ZIP 先入 `BytesIO`，再 `write_explicit_bytes`（父目录链接按 `resolve_base` 同策略放行，叶链接/硬链接拒绝） | `WriterMigrationTests.test_export_pack_legit_and_linked_out`、`test_explicit_write_legit_and_leaf_refusals` |
+| `core/transfer.py:freeze_corpus_snapshot` | 调用方 corpus roots 与快照名 | 快照源文件与目标都不可信 | 目标为空且不位于源下的检查 | `safe_mkdir`/`atomic_write_*`（base=dest）；源文件以不跟随链接的单链接普通文件读取，链接/硬链接语料文件 `ValueError` 指名拒绝；`rel`/目标越界拒绝 | `WriterMigrationTests.test_freeze_legit_and_refusals` |
+| `bin/intent.py`、`bin/doctor.py --out`、`bin/grade_blind_split.py`、`bin/grade_synth.py`、`bin/grade_poison.py`、`blind/practice/check_score.py` json_out | 操作者显式输出路径 | 叶节点不可信 | 直接 `write_text` | `write_explicit_text`：父目录规范化放行（操作者策略同 `resolve_base`），叶链接/硬链接/非普通文件拒绝，原子替换 | `test_explicit_write_legit_and_leaf_refusals`、`test_doctor_out_refused_and_legit`（顺带修复 `doctor.py:main` 中 `write_explicit_text` 的 NameError） |
+| `bin/doctor.py` 工作区持久化探测 | `BASE` 下独占 `TemporaryDirectory` 内固定名 | 探测目录独占 | `write_text` | `atomic_write_text`（base=探测目录） | `test_doctor_out_refused_and_legit`；目录本身分类为独占临时目录 |
+| `blind/practice/build_task5.py:140`、`blind/practice/build_practice_files.py`、`bin/build_r5_split.py` | 仓库内固定开发资产路径（`HERE`/仓库根） | 开发资产边界，非工作区数据 | `ET.ElementTree(...).write` / `write_text` 直接写 | 提取 `_write_xml` 助手：先序列化到 `BytesIO` 再 `atomic_write_bytes`（base=HERE/ROOT）；与旧 `ET.write` 输出逐字节一致 | `WriterMigrationTests.test_xml_writer_byte_identical` |
+| `bin/check_isolation.py` | `mkdtemp` 独占临时根内复制 | 源文件经 O_NOFOLLOW 普通文件读取 | `shutil.copy2` | `safe_copy_file`（base=临时根）；`mkdtemp`/`rmtree` 保留（rmtree 不跟随链接） | `test_check_isolation_copy_uses_safe_copy` |
+| `examples/minimal-run/run.sh` Python heredoc | 脚本独占 mktemp 根与操作者指定输出 | 脚本内 heredoc 构造的合同/ZIP | `open(p,'w')`、`ZipFile(dst,'w')` | heredoc 接入 `core.ioutil` 的 `write_explicit_text/bytes`；`$TRACE` 内 shell 重定向为独占临时根残留分类，未迁移 | `bash -n` 语法检查；分类记录见回归报告 |
+| `core/firstrun.py`、`core/hostcap.py`、`bin/doctor.py` 其余探测写入 | `TemporaryDirectory`/探测目录 | 独占临时目录 | 已有路径检查 | `firstrun` 探测基目录改 `safe_mkdir`，其余 `atomic_write` 已接入 | 既有 first-run/hostcap 回归 |
+
+### 域事务设计（b2）
+
+- `domain_txn(domain_dir, base)`：对 `<domain>/.lock` 取 flock；进入时执行 `recover_txn` 前滚残存 `.txn.json`；进程内以解析后路径为键的重入计数避免同进程嵌套 flock 自锁（flock 对同进程第二 fd 会阻塞）。
+- `atomic_write_many(dir, entries, base)`：必须在 `domain_txn` 内调用；先对全部叶名 `check_write_target` 预检（叶名严格正则，无分隔符），原子写日志 `.txn.json`（`{"version":1,"entries":[{name,sha256,text}]}`），逐条原子替换应用，最后 `safe_unlink` 日志。日志自身原子替换，故日志要么缺席要么完整。
+- `recover_txn`：日志存在时严格解析，校验每条叶名为纯叶且 sha256==sha256(text)，幂等前滚后删除；损坏或不可验证的日志（含链接/非普通叶、坏哈希、非 version 1）→ `WorkspacePathError`，文件不变、日志留待人工复核。
+- 包裹的域读改写：`import_pack`（3 文件日志化）、`commit_knowledge`、`_record_counterexample`、`_link_passed_test_to_base`、`cmd_promote`（含冲突隔离）、`cmd_quarantine`、`cmd_revoke`、`cmd_regress`、`cmd_publish`、`cmd_finalize`。所有锁前预检/校验（含 `expected_revision` 预检）保留在锁前，拒绝路径不产生任何工件；修订与行在锁内重读复查。
+
+### 旧格式导入（b2 验证）
+
+`format_version<1`/缺失的包直接 `PackError` 拒绝且工作区零工件；v1 包内单位一律降为 `CANDIDATE`（VALIDATED 行只是声称），种子/通过记录归档进目标域 `imported_pack_evidence.json`，不写入全局 `seeds/`、`runs/`；成员名绝不按名解出（含 `../evil` 式成员名因成员集不符拒绝；`../x`、`/abs/x` 式种子/知识 ID 拒绝）。在临时目录中用无害自造包验证，未重放任何越界写入；见 `tests/test_legacy_import_b2.py`。
+
+### 残余风险（非穷尽声明）
+
+- **清单边界：** 本轮为 `rg` 静态清单，范围 bin/core/adapters/blind/examples。反射式/动态适配器加载（`core.domain.load_adapter` 对工作区适配器）、插件机制、第三方库内部输出（requests、zipfile 读端、ffmpeg/yt-dlp/pdftotext 除暂存目录外的行为）未被枚举。
+- **并发边界：** flock 为协作式，只约束遵守同一锁 inode 的进程；同一 UID 的恶意对等进程、可变形挂载、遍历中途的目录重定位、open/fstat 后追加的硬链接不在覆盖内；描述符遍历不是内核沙箱。
+- **跨文件边界：** run 级状态（lease/checkpoint/ledger/events/决策文件）仍是逐文件原子，没有纳入跨文件日志事务。
+- **日志信任：** 恢复信任良构日志（叶名受限、sha 校验）；能写 `.txn.json` 的同 UID 攻击者超出范围。
+- **显式输出策略：** `write_explicit_*` 按 `resolve_base` 同策略放行操作者选择的父目录链接，仅叶链接/硬链接/非普通文件被拒绝。
+- **已分类未迁移：** `run.sh` 的 `$TRACE` 重定向、`check_isolation.py` 的 `mkdtemp`+`rmtree`、Doctor `TemporaryDirectory` 探测按独占临时目录分类保留。
+- **外部工具自身：** 工具进程不受沙箱约束；只有输出落在私有暂存目录、产物按单链接普通文件导入。
+- **持久性：** 断电耐久以文件+目录 fsync 为限。
+- **协议与交付：** b1 验证者的正式审计协议通道（`hatch_gws_cli`）不可用，本报告不声称协议级通过；提交仅存在于本地，无合规的 GitHub 写批准通道——`origin/security-hardening-rc1` 与 PR #1 head 仍为 `df4845c`（`git ls-remote`、`gh pr view` 核实：PR open/draft/unmerged，main `6e4d23e`）；远端干净克隆 + 安装验收未执行。
+- **遗留项：** LICENSE/第三方再分发权与封存盲测缺口（C-01、C-02）按 b1 结论保持开放，不在本轮范围。

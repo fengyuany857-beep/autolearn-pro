@@ -27,3 +27,11 @@
 - **修复前的残余缺陷：** `df4845c` 中 `bin/autolearn.py:718–720,786–833` 仅检查域目录后构造叶名，`core/ioutil.py:203–207` 的追加打开未拒绝符号链接。前提为操作员调用已授权本地 commit，且目标域知识文件被替换为符号链接。独立验证观察到退出 0 且域外哨兵被追加；此次没有重放。报告 SHA-256 为 `57c901dabbf58e229c328786d69cb7cde360254b25297fbb125bcb489e126459`，原日志 `local-leaf-final.log` SHA-256 为 `9061cd5a34de03c97b8771a4750e2b3110e2e6da7499d36a49a0afa206c7f60b`。原件留在独立验证目录。
 - **原始导入类问题：** `main` 的证据仍仅为静态；未动态重放旧导入代码。不把续查的本地 commit 独立观测冒充原始导入行为的动态确认。
 - **修复差异：** `git diff df4845cefe0fcd95737c7867ddce108b348d1d20 HEAD`。`core/ioutil.py` 提供描述符访问层，`bin/autolearn.py` 的 `commit_knowledge` 在写入前预检三类叶节点，导入与本地状态迁移采用统一替换路径。`tests/test_safe_writes.py` 仅对修复版本做拒绝和正常使用断言，验证哨兵内容、哈希和必要元数据，而非仅查退出码。未覆盖的入口和残余竞争见 `SECURITY-AUDIT.md`。
+
+## P0-02 b2 续查证据
+
+- **修复前行为：** 仅引用独立验证目录中的 `INDEPENDENT-VERIFICATION.md` 及 `verify-clean/evidence/local-leaf-final.log`（SHA-256 见上文）；本轮未在旧提交重放越界写入，也未动态重放旧导入代码。
+- **b2 修复差异：** `git diff df4845cefe0fcd95737c7867ddce108b348d1d20 HEAD`。`core/ioutil.py` 增加 `domain_txn`（`.lock` flock + 进程内重入 + `recover_txn` 前滚）、`atomic_write_many`（`.txn.json` 日志）、`safe_stage_dir`/`import_staged_file`/`write_explicit_*`/`safe_copy_file`；`core/kpack.py:import_pack` 三文件在域锁内日志化提交；`bin/autolearn.py` 全部域读改写进入 `domain_txn`；第三方工具输出改入独占暂存目录，仅单链接普通文件产物被导入。
+- **无害构造验证：** `tests/test_safe_writes_b2.py` 在临时目录中注入日志写入后、首条替换后、日志删除前三个崩溃点，下一域操作前滚至一致态；损坏/链接日志拒改文件并留待复核；四个进程混合 `import_pack` 与 `commit_knowledge` 后修订数==成功操作数、无 `.txn.json`/`.autolearn-*` 残留。pdftotext/yt-dlp/ffmpeg 均由替身模拟；写符号链接产物的恶意替身被拒。拒绝判断为哨兵字节+哈希+元数据与目录清单不变，不单看退出码。
+- **旧格式包：** `tests/test_legacy_import_b2.py` 用无害自造 ZIP 验证 format_version<1/缺失拒绝、`VALIDATED` 降为 `CANDIDATE`、路径样式种子/知识 ID 与越界成员名拒绝、`seeds/`、`runs/` 零写入、包内容绝不按成员名落地。
+- **未覆盖：** 未重放越界写入；未测真实断电、竞态目录迁移、同 UID 恶意对等进程、第三方工具自身沙箱。修复侧验证不是 Muse 独立验收。

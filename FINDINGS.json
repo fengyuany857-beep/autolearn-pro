@@ -5,12 +5,12 @@
   "follow_up": {
     "id": "P0-02",
     "source_baseline": "df4845cefe0fcd95737c7867ddce108b348d1d20",
-    "status": "BLOCKED",
+    "status": "PARTIAL",
     "residual_baseline_observation": "Independent verification confirmed local commit followed a linked knowledge.jsonl leaf and appended outside the workspace.",
     "baseline_source": "bin/autolearn.py:718-720,786-833;core/ioutil.py:203-207",
     "independent_report_sha256": "57c901dabbf58e229c328786d69cb7cde360254b25297fbb125bcb489e126459",
-    "mitigation": "Descriptor-based writes for migrated managed paths, with link refusal and exclusive staging.",
-    "open": ["Unmigrated write paths", "Cross-file consistency and crash recovery", "Per-entry regression gaps", "Independent re-verification"],
+    "mitigation": "Descriptor-based writes for managed paths, exclusive staging for third-party tool output, domain_txn (flock + journaled atomic_write_many) for domain read-modify-write, single-link-regular source checks for staged imports and corpus copies. Fix-side verification only; independent re-verification and remote install acceptance not executed.",
+    "open": ["Run-level state files are per-file atomic but not journaled as a cross-file transaction", "Advisory flock bounds and descriptor-walk limits (hostile same-UID peer, mounts, mid-walk relocation out of scope)", "Reflection/dynamic adapter and third-party-internal writers not enumerated", "Independent re-verification", "Remote delivery and install acceptance"],
     "inventory": "SECURITY-AUDIT.md"
   },
   "findings": [
@@ -35,6 +35,9 @@
     {"id": "B-06", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Holdout leak check compares unlike representations", "source": "bin/autolearn.py:2193-2200"},
     {"id": "C-01", "severity": "P1", "status": "CONFIRMED", "method": "tracked_files", "title": "Tracked bank and reference answers cannot be an independent blind test", "source": "blind/questions.json;blind/answers.json;blind/practice/"},
     {"id": "C-02", "severity": "P1", "status": "CONFIRMED", "method": "tracked_files", "title": "No tracked LICENSE/COPYING/NOTICE file in baseline", "source": "repository root"},
-    {"id": "C-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Example trace and historical tests retain development-path references", "source": "examples/minimal-run/EXECUTION-TRACE.log;tests/test_r7b.py:43;tests/test_r8a.py:53-64"}
+    {"id": "C-03", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "Example trace and historical tests retain development-path references", "source": "examples/minimal-run/EXECUTION-TRACE.log;tests/test_r7b.py:43;tests/test_r8a.py:53-64"},
+    {"id": "B-07", "severity": "P2", "status": "CONFIRMED", "method": "static", "title": "Developer asset XML written via ElementTree.write outside the managed layer (dev-asset boundary; fixed paths under HERE)", "source": "blind/practice/build_task5.py:140;blind/practice/build_practice_files.py;bin/build_r5_split.py:46,146-147"},
+    {"id": "B-08", "severity": "P2", "status": "CONFIRMED", "method": "static", "title": "Doctor knowledge probe wrote via write_text inside its TemporaryDirectory probe dir", "source": "bin/doctor.py:325"},
+    {"id": "B-09", "severity": "P1", "status": "CONFIRMED", "method": "static", "title": "import_pack wrote knowledge/evidence/manifest as three unlocked replaces (lost update vs commit_knowledge; torn state on crash)", "source": "core/kpack.py:1110-1130"}
   ]
 }
