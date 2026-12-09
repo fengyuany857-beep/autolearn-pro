@@ -28,6 +28,10 @@ import hashlib
 import json
 import re
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from core import ioutil as _ioutil  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BLIND = ROOT / "blind"
@@ -43,7 +47,7 @@ def write_if_changed(path, text):
     p = Path(path)
     if p.exists() and p.read_text(encoding="utf-8") == text:
         return False
-    p.write_text(text, encoding="utf-8")
+    _ioutil.atomic_write_text(p, text, base=ROOT)
     return True
 
 
@@ -143,8 +147,8 @@ def split_poison():
 
 
 def main():
-    QUESTIONS.mkdir(exist_ok=True)
-    SEALED.mkdir(exist_ok=True)
+    _ioutil.safe_mkdir(QUESTIONS, base=ROOT)
+    _ioutil.safe_mkdir(SEALED, base=ROOT)
     n = strip_blind001()
     meta = split_poison()
     print(f"blind-001: {n} questions stripped to blind/questions/")

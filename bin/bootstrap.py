@@ -42,6 +42,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core import ioutil as _ioutil
+
 CODE_DIRS = ("bin", "core", "adapters", "blind")
 STATE_DIRS = ("runs", "domains", "contracts", "seeds", "holdout", "logs")
 MANUAL_INSTALL_CMDS = {
@@ -80,19 +82,22 @@ def layout_workspace(source, workspace):
     copied, skipped = [], []
     for d in CODE_DIRS:
         sdir, tdir = src / d, ws / d
-        tdir.mkdir(parents=True, exist_ok=True)
+        _ioutil.safe_mkdir(tdir, base=ws)
         if not sdir.exists():
             continue
         for f in sorted(sdir.glob("*.py")) + sorted(sdir.glob("*.json")):
             t = tdir / f.name
-            if t.exists():
+            # lexists: an existing symlink at the target counts as
+            # existing — skipped, never followed (a symlinked PARENT
+            # dir is refused by the copy itself).
+            if os.path.lexists(t):
                 skipped.append(str(t))
             else:
-                shutil.copy2(f, t)
+                _ioutil.safe_copy_file(f, t, base=ws)
                 copied.append(str(t))
         # sub-packages (core/* is flat .py files; keep it simple)
     for d in STATE_DIRS:
-        (ws / d).mkdir(parents=True, exist_ok=True)
+        _ioutil.safe_mkdir(ws / d, base=ws)
     # __init__ markers for the copied core package
     return ws, copied, skipped
 
@@ -177,8 +182,8 @@ def main(argv=None):
         if not gate_mod.exists():
             src_gate = ROOT / "core" / "firstrun.py"
             if src_gate.exists():
-                gate_mod.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_gate, gate_mod)
+                _ioutil.safe_mkdir(gate_mod.parent, base=ws)
+                _ioutil.safe_copy_file(src_gate, gate_mod, base=ws)
                 report["steps"].append("first-run: copied core/firstrun.py from the current tree (source predates the gate)")
         sys.path.insert(0, str(ROOT / "bin"))
         import immunity as _immunity

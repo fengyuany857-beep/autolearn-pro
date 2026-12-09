@@ -16,9 +16,14 @@ Durations use divisions=4 (quarter=4, eighth=2, half=8, whole=16).
 Run: python3 blind/practice/build_task5.py
 The task specs (task5 / task5M / task5N) live in blind/practice/tasks.json.
 """
+import io
 import json
+import sys
 from pathlib import Path
 import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core import ioutil as _ioutil  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -107,6 +112,12 @@ def note_el(item):
     return n
 
 
+def _write_xml(root, path, base=HERE):
+    buf = io.BytesIO()
+    ET.ElementTree(root).write(buf, encoding="utf-8", xml_declaration=True)
+    _ioutil.atomic_write_bytes(Path(path), buf.getvalue(), base=base)
+
+
 def build_score(path, beats, beat_type, parts):
     root = ET.Element("score-partwise", {"version": "4.0"})
     pl = ET.SubElement(root, "part-list")
@@ -137,36 +148,40 @@ def build_score(path, beats, beat_type, parts):
                 ET.SubElement(dyn, p["dynamics"])
             for item in bar:
                 m.append(note_el(item))
-    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+    _write_xml(root, path)
 
 
-build_score(HERE / "task5_melody.musicxml", 4, 4,
-            [{"id": "P1", "name": "Melody (concert)", "bars": MEL5}])
-build_score(HERE / "task5_correct_dramatic.musicxml", 4, 4,
-            [{"id": "P1", "name": "Trumpet in Bb", "bars": transpose(MEL5, +2),
-              "tempo": 112, "dynamics": "f"},
-             {"id": "P2", "name": "Trombone", "bars": ROOTS5},
-             {"id": "P3", "name": "Timpani", "bars": TIMPANI5}])
-build_score(HERE / "task5_correct_tender.musicxml", 4, 4,
-            [{"id": "P1", "name": "Flute", "bars": MEL5,
-              "tempo": 60, "dynamics": "mp"},
-             {"id": "P2", "name": "Violin", "bars": THIRDS},
-             {"id": "P3", "name": "Cello", "bars": ROOTS5},
-             {"id": "P4", "name": "Harp", "bars": HARP5}])
-violin_high = transpose(THIRDS, +12)
-build_score(HERE / "task5_correct_alternative.musicxml", 4, 4,
-            [{"id": "P1", "name": "Viola", "bars": MEL5,
-              "tempo": 80, "dynamics": "mp"},
-             {"id": "P2", "name": "Violin", "bars": violin_high},
-             {"id": "P3", "name": "Cello", "bars": ROOTS5},
-             {"id": "P4", "name": "Horn in F", "bars": HORN5}])
-build_score(HERE / "task5_templateM_piccolo.musicxml", 4, 4,
-            [{"id": "P1", "name": "Piccolo", "bars": transpose(MEL5, -12)},
-             {"id": "P2", "name": "Glockenspiel", "bars": transpose(MEL5, -24)}])
-build_score(HERE / "task5_templateN_tuba.musicxml", 4, 4,
-            [{"id": "P1", "name": "Tuba", "bars": MEL5},
-             {"id": "P2", "name": "Trombone", "bars": ROOTS5}])
+def _main():
+    build_score(HERE / "task5_melody.musicxml", 4, 4,
+                [{"id": "P1", "name": "Melody (concert)", "bars": MEL5}])
+    build_score(HERE / "task5_correct_dramatic.musicxml", 4, 4,
+                [{"id": "P1", "name": "Trumpet in Bb", "bars": transpose(MEL5, +2),
+                  "tempo": 112, "dynamics": "f"},
+                 {"id": "P2", "name": "Trombone", "bars": ROOTS5},
+                 {"id": "P3", "name": "Timpani", "bars": TIMPANI5}])
+    build_score(HERE / "task5_correct_tender.musicxml", 4, 4,
+                [{"id": "P1", "name": "Flute", "bars": MEL5,
+                  "tempo": 60, "dynamics": "mp"},
+                 {"id": "P2", "name": "Violin", "bars": THIRDS},
+                 {"id": "P3", "name": "Cello", "bars": ROOTS5},
+                 {"id": "P4", "name": "Harp", "bars": HARP5}])
+    violin_high = transpose(THIRDS, +12)
+    build_score(HERE / "task5_correct_alternative.musicxml", 4, 4,
+                [{"id": "P1", "name": "Viola", "bars": MEL5,
+                  "tempo": 80, "dynamics": "mp"},
+                 {"id": "P2", "name": "Violin", "bars": violin_high},
+                 {"id": "P3", "name": "Cello", "bars": ROOTS5},
+                 {"id": "P4", "name": "Horn in F", "bars": HORN5}])
+    build_score(HERE / "task5_templateM_piccolo.musicxml", 4, 4,
+                [{"id": "P1", "name": "Piccolo", "bars": transpose(MEL5, -12)},
+                 {"id": "P2", "name": "Glockenspiel", "bars": transpose(MEL5, -24)}])
+    build_score(HERE / "task5_templateN_tuba.musicxml", 4, 4,
+                [{"id": "P1", "name": "Tuba", "bars": MEL5},
+                 {"id": "P2", "name": "Trombone", "bars": ROOTS5}])
 
-print("melody flat:", MEL5_FLAT)
-print("thirds flat:", [n for bar in THIRDS for (n, _t) in bar])
-print("built:", sorted(p.name for p in HERE.glob('task5_*.musicxml')))
+    print("melody flat:", MEL5_FLAT)
+    print("thirds flat:", [n for bar in THIRDS for (n, _t) in bar])
+    print("built:", sorted(p.name for p in HERE.glob('task5_*.musicxml')))
+
+if __name__ == "__main__":
+    _main()

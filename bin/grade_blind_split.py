@@ -24,6 +24,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from core import ioutil as _ioutil  # noqa: E402
 from grade_blind import score_item  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,7 +73,7 @@ def main(argv):
               "per_dimension": dims, "per_item": per_item}
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.json_out:
-        Path(args.json_out).write_text(text, encoding="utf-8")
+        _ioutil.write_explicit_text(args.json_out, text)
     print(text)
     return 0
 

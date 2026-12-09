@@ -35,6 +35,9 @@ import sys
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core import ioutil as _ioutil  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 BLIND = HERE.parent
 NOTE_PC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
@@ -441,7 +444,7 @@ def main(argv):
            "overall_pass": all(r["all_pass"] for r in results)}
     text = json.dumps(out, ensure_ascii=False, indent=2)
     if args.json_out:
-        Path(args.json_out).write_text(text, encoding="utf-8")
+        _ioutil.write_explicit_text(args.json_out, text)
     print(text)
     return 0 if out["overall_pass"] else 1
 

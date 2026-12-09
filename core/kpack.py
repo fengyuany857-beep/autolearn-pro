@@ -74,8 +74,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.ioutil import (BASE, DOMAINS, RUNS, SEEDS, WorkspacePathError,
-                         atomic_write, atomic_write_text, check_write_target,
-                         identifier, load_json, sha256_text, workspace_path)
+                         atomic_write, atomic_write_many, atomic_write_text,
+                         check_write_target, domain_txn, identifier, load_json,
+                         sha256_text, workspace_path, write_explicit_bytes)
 
 FORMAT = "autolearn-kpack"
 FORMAT_VERSION = 1
@@ -487,8 +488,9 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
                              "unsupported_units": unsupported},
                 "files": files}
     out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+    import io as _io_
+    buf = _io_.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json",
                    json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
         z.writestr("knowledge.jsonl", knowledge_text)
@@ -496,6 +498,10 @@ def export_pack(domain_id, out_path, executor_version="unknown", light=False):
         if not light:
             z.writestr("seeds.json", seeds_text)
             z.writestr("passed_tests.json", passed_text)
+    # --out is operator-chosen (may live outside the workspace): the
+    # parent is canonicalized and the leaf replaced atomically, never
+    # written through a link.
+    write_explicit_bytes(out_path, buf.getvalue())
     return {"ok": True, "package": str(out_path), "format": FORMAT,
             "format_version": FORMAT_VERSION, "package_kind": package_kind,
             "domain_id": domain_id,
@@ -952,15 +958,18 @@ def import_pack(path, target_domain, expected_revision=None):
 
     Write order: all identifiers and managed paths are validated and
     every outgoing object is serialized BEFORE the first mkdir/write;
-    knowledge.jsonl and the evidence archive are replaced atomically. A
-    crash between the domain dir creation and the manifest bump can
-    leave a partial state visible — the cross-file transaction is NOT
-    atomic, and this function holds no lock and claims no containment
-    against a concurrent writer: a commit landing between the read of the
-    existing units and the atomic replace below is silently lost (the
-    known lost-update gap, deferred to the cross-operation transaction
-    work — no import lock is taken here because a partial lock would
-    create artifacts before the pre-mutation no-artifacts contract)."""
+    then the domain lock (domain_txn) is taken, the existing units,
+    ordering and manifest revision are re-read INSIDE the lock, and
+    knowledge.jsonl + imported_pack_evidence.json + manifest.json are
+    committed together via atomic_write_many behind a single-file
+    journal (.txn.json). Guaranteed now: concurrent commits/imports on
+    the same domain serialize (no lost update between cooperating
+    processes), and a crash mid-import leaves a journal the NEXT domain
+    operation rolls forward — the three files converge to either the
+    old or the new set, never a torn mix. Remaining bounds: flock is
+    advisory (cooperating processes only; a hostile same-UID peer is
+    not covered), and power-loss durability is limited to fsync of the
+    files and their directories."""
     checks = []
     manifest, units, revocations, seeds, passed_tests = _read_pack(path, checks)
     kind = manifest.get("package_kind", "light")
@@ -975,141 +984,149 @@ def import_pack(path, target_domain, expected_revision=None):
     evpath = workspace_path(d, "imported_pack_evidence.json")
     # No-follow preflight of every destination BEFORE the first read or
     # write below: a linked or non-regular manifest / knowledge file /
-    # evidence archive / lock is refused, never written through.
-    for dest in (mpath, kpath, evpath, d / ".lock"):
+    # evidence archive / lock / journal is refused, never written through.
+    for dest in (mpath, kpath, evpath, d / ".lock", d / ".txn.json"):
         check_write_target(dest, base=BASE)
     # Revision conflict is checked before any directory is created.
     man = _read_manifest(target_domain)
     if expected_revision is not None and man.get("revision") != expected_revision:
         raise PackError(f"revision conflict: expected {expected_revision}, actual {man.get('revision')}")
-    existing = {}
-    if kpath.exists():
-        for ln in kpath.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                u = json.loads(ln)
-                existing[u.get("knowledge_id")] = u
     imported, skipped, conflicts, revoked_applied, downgraded = [], [], [], [], []
     provenance = (f"{manifest.get('domain_id')}@{manifest.get('source_revision')} "
                   f"via {Path(path).name}")
-    for u in units:
-        kid = u.get("knowledge_id")
-        # Build the imported view of the packaged row first: identical
-        # resulting content is skipped (a re-import of the same pack is
-        # idempotent); differing existing content always wins.
-        nu = dict(u)
-        original = {k: nu.get(k) for k in
-                    ("zone", "epistemic_status", "validation_status",
-                     "verification_kind", "test_ids", "tests")}
-        nu["domain_id"] = target_domain
-        nu["imported_from"] = provenance
-        nu["imported_at"] = _now_iso()
-        nu["imported_original_status"] = original
-        if nu.get("zone") == "REVOKED":
-            pass  # stays revoked (a revocation entry is guaranteed by _read_pack)
-        elif nu.get("zone") == "QUARANTINED":
-            pass  # quarantine carries over; never upgraded by an import
-        else:
-            # Everything else — including a packaged VALIDATED — is an
-            # unverified CANDIDATE here. Archived assertions are
-            # informational, never evidence.
-            nu["zone"] = "CANDIDATE"
-            nu["epistemic_status"] = "UNVERIFIED"
-            nu["validation_status"] = "NOT_TESTED"
-            nu["verification_kind"] = "UNKNOWN"
-        if kid in existing:
-            # Ignore the volatile stamp when comparing content.
-            same = {k: v for k, v in existing[kid].items() if k != "imported_at"} \
-                   == {k: v for k, v in nu.items() if k != "imported_at"}
-            if same:
-                skipped.append(kid)
+    # The domain transaction covers the whole read-modify-write below:
+    # existing units, ordering and the manifest revision are re-read
+    # under the lock, and the three domain files are committed through
+    # one journal (see the docstring for what is and is not covered).
+    with domain_txn(d, base=BASE):
+        man = _read_manifest(target_domain)
+        if expected_revision is not None and man.get("revision") != expected_revision:
+            raise PackError(f"revision conflict: expected {expected_revision}, actual {man.get('revision')}")
+        existing = {}
+        if kpath.exists():
+            for ln in kpath.read_text(encoding="utf-8").splitlines():
+                if ln.strip():
+                    u = json.loads(ln)
+                    existing[u.get("knowledge_id")] = u
+        for u in units:
+            kid = u.get("knowledge_id")
+            # Build the imported view of the packaged row first: identical
+            # resulting content is skipped (a re-import of the same pack is
+            # idempotent); differing existing content always wins.
+            nu = dict(u)
+            original = {k: nu.get(k) for k in
+                        ("zone", "epistemic_status", "validation_status",
+                         "verification_kind", "test_ids", "tests")}
+            nu["domain_id"] = target_domain
+            nu["imported_from"] = provenance
+            nu["imported_at"] = _now_iso()
+            nu["imported_original_status"] = original
+            if nu.get("zone") == "REVOKED":
+                pass  # stays revoked (a revocation entry is guaranteed by _read_pack)
+            elif nu.get("zone") == "QUARANTINED":
+                pass  # quarantine carries over; never upgraded by an import
             else:
-                conflicts.append({"knowledge_id": kid,
-                                  "reason": "target already has this id with different content; target kept, package row not imported"})
-            continue
-        if nu["zone"] == "CANDIDATE" and u.get("zone") != "CANDIDATE":
-            downgraded.append(kid)
-        existing[kid] = nu
-        imported.append(kid)
-    # Revocation propagation: every revoked id in the package is forced
-    # REVOKED in the target — an active unit from an older package is
-    # demoted, never resurrected; an absent unit leaves a tombstone so a
-    # later import/commit cannot re-animate it.
-    for r in revocations:
-        kid = r.get("knowledge_id")
-        if kid in existing and existing[kid].get("zone") != "REVOKED":
-            existing[kid]["zone"] = "REVOKED"
-            existing[kid]["revoked_at"] = r.get("revoked_at") or _now_iso()
-            existing[kid]["revoke_reason"] = (f"revocation propagated from package {Path(path).name}: "
-                                              f"{r.get('reason') or 'revoked in source domain'}")
-            revoked_applied.append(kid)
-        elif kid in existing:
-            revoked_applied.append(kid)  # already revoked; stays revoked
+                # Everything else — including a packaged VALIDATED — is an
+                # unverified CANDIDATE here. Archived assertions are
+                # informational, never evidence.
+                nu["zone"] = "CANDIDATE"
+                nu["epistemic_status"] = "UNVERIFIED"
+                nu["validation_status"] = "NOT_TESTED"
+                nu["verification_kind"] = "UNKNOWN"
+            if kid in existing:
+                # Ignore the volatile stamp when comparing content.
+                same = {k: v for k, v in existing[kid].items() if k != "imported_at"} \
+                       == {k: v for k, v in nu.items() if k != "imported_at"}
+                if same:
+                    skipped.append(kid)
+                else:
+                    conflicts.append({"knowledge_id": kid,
+                                      "reason": "target already has this id with different content; target kept, package row not imported"})
+                continue
+            if nu["zone"] == "CANDIDATE" and u.get("zone") != "CANDIDATE":
+                downgraded.append(kid)
+            existing[kid] = nu
+            imported.append(kid)
+        # Revocation propagation: every revoked id in the package is forced
+        # REVOKED in the target — an active unit from an older package is
+        # demoted, never resurrected; an absent unit leaves a tombstone so a
+        # later import/commit cannot re-animate it.
+        for r in revocations:
+            kid = r.get("knowledge_id")
+            if kid in existing and existing[kid].get("zone") != "REVOKED":
+                existing[kid]["zone"] = "REVOKED"
+                existing[kid]["revoked_at"] = r.get("revoked_at") or _now_iso()
+                existing[kid]["revoke_reason"] = (f"revocation propagated from package {Path(path).name}: "
+                                                  f"{r.get('reason') or 'revoked in source domain'}")
+                revoked_applied.append(kid)
+            elif kid in existing:
+                revoked_applied.append(kid)  # already revoked; stays revoked
+            else:
+                tombstone = {"knowledge_id": kid, "domain_id": target_domain,
+                             "claim": "", "zone": "REVOKED",
+                             "revoked_at": r.get("revoked_at") or _now_iso(),
+                             "revoke_reason": (f"revocation propagated from package "
+                                               f"{Path(path).name}: {r.get('reason') or 'revoked in source domain'}"),
+                             "evidence": [], "evidence_ids": [], "test_ids": [],
+                             "epistemic_status": "UNVERIFIED",
+                             "validation_status": "NOT_TESTED",
+                             "imported_from": provenance, "imported_at": _now_iso()}
+                existing[kid] = tombstone
+                revoked_applied.append(kid)
+        # Domain-scoped evidence archive: portable seed records + passed-test
+        # attestations are informational context for the local owner — they
+        # never enter the globally trusted seeds/ or runs/ namespaces.
+        evidence_archive = {
+            "archive": "imported_pack_evidence", "package": str(path),
+            "imported_from": provenance, "imported_at": _now_iso(),
+            "note": ("untrusted package records kept for diagnostics only; "
+                     "they are not evidence and no packaged test was executed"),
+            "seeds": [dict(s, imported_from_package=provenance)
+                      for s in (carried_seeds[k] for k in sorted(carried_seeds))],
+            "passed_tests": [dict(p, imported_from_package=provenance)
+                             for p in (carried_tests[t] for t in sorted(carried_tests))]}
+        # Serialize ALL outgoing data before the first write.
+        if kpath.exists():
+            old_order = [json.loads(ln).get("knowledge_id") for ln in
+                         kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         else:
-            tombstone = {"knowledge_id": kid, "domain_id": target_domain,
-                         "claim": "", "zone": "REVOKED",
-                         "revoked_at": r.get("revoked_at") or _now_iso(),
-                         "revoke_reason": (f"revocation propagated from package "
-                                           f"{Path(path).name}: {r.get('reason') or 'revoked in source domain'}"),
-                         "evidence": [], "evidence_ids": [], "test_ids": [],
-                         "epistemic_status": "UNVERIFIED",
-                         "validation_status": "NOT_TESTED",
-                         "imported_from": provenance, "imported_at": _now_iso()}
-            existing[kid] = tombstone
-            revoked_applied.append(kid)
-    # Domain-scoped evidence archive: portable seed records + passed-test
-    # attestations are informational context for the local owner — they
-    # never enter the globally trusted seeds/ or runs/ namespaces.
-    evidence_archive = {
-        "archive": "imported_pack_evidence", "package": str(path),
-        "imported_from": provenance, "imported_at": _now_iso(),
-        "note": ("untrusted package records kept for diagnostics only; "
-                 "they are not evidence and no packaged test was executed"),
-        "seeds": [dict(s, imported_from_package=provenance)
-                  for s in (carried_seeds[k] for k in sorted(carried_seeds))],
-        "passed_tests": [dict(p, imported_from_package=provenance)
-                         for p in (carried_tests[t] for t in sorted(carried_tests))]}
-    # Serialize ALL outgoing data before the first write.
-    if kpath.exists():
-        old_order = [json.loads(ln).get("knowledge_id") for ln in
-                     kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    else:
-        old_order = []
-    final, seen = [], set()
-    for kid in old_order:
-        if kid in existing:
-            final.append(existing[kid]); seen.add(kid)
-    for kid, u in existing.items():
-        if kid not in seen:
-            final.append(u)
-    try:
-        knowledge_text = "".join(json.dumps(u, ensure_ascii=False, sort_keys=True,
-                                            allow_nan=False) + "\n" for u in final)
-    except (ValueError, TypeError) as e:
-        raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
-    # Source-adapter hint: only ever a stock adapter name — a package
-    # cannot steer adapter loading to arbitrary code (see
-    # core.domain.load_adapter).
-    from core.domain import STOCK_DOMAIN_ADAPTERS
-    src_domain = manifest.get("domain_id")
-    if src_domain in STOCK_DOMAIN_ADAPTERS:
-        man.setdefault("adapter_from_domain", src_domain)
-    man["revision"] = man.get("revision", 0) + 1
-    man["version"] = man["revision"]
-    man["updated_at"] = _now_iso()
-    # Serialize ALL three outgoing documents before the first mkdir —
-    # a serialization failure must leave the workspace untouched.
-    try:
-        evidence_text = json.dumps(evidence_archive, ensure_ascii=False,
-                                   indent=2, sort_keys=True, allow_nan=False)
-        manifest_text = json.dumps(man, ensure_ascii=False,
-                                   indent=2, sort_keys=True, allow_nan=False)
-        for t in (knowledge_text, evidence_text, manifest_text):
-            t.encode("utf-8")
-    except (ValueError, UnicodeEncodeError) as e:
-        raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
-    atomic_write_text(kpath, knowledge_text, base=BASE)
-    atomic_write_text(evpath, evidence_text, base=BASE)
-    atomic_write_text(mpath, manifest_text, base=BASE)
+            old_order = []
+        final, seen = [], set()
+        for kid in old_order:
+            if kid in existing:
+                final.append(existing[kid]); seen.add(kid)
+        for kid, u in existing.items():
+            if kid not in seen:
+                final.append(u)
+        try:
+            knowledge_text = "".join(json.dumps(u, ensure_ascii=False, sort_keys=True,
+                                                allow_nan=False) + "\n" for u in final)
+        except (ValueError, TypeError) as e:
+            raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
+        # Source-adapter hint: only ever a stock adapter name — a package
+        # cannot steer adapter loading to arbitrary code (see
+        # core.domain.load_adapter).
+        from core.domain import STOCK_DOMAIN_ADAPTERS
+        src_domain = manifest.get("domain_id")
+        if src_domain in STOCK_DOMAIN_ADAPTERS:
+            man.setdefault("adapter_from_domain", src_domain)
+        man["revision"] = man.get("revision", 0) + 1
+        man["version"] = man["revision"]
+        man["updated_at"] = _now_iso()
+        # Serialize ALL three outgoing documents before the first mkdir —
+        # a serialization failure must leave the workspace untouched.
+        try:
+            evidence_text = json.dumps(evidence_archive, ensure_ascii=False,
+                                       indent=2, sort_keys=True, allow_nan=False)
+            manifest_text = json.dumps(man, ensure_ascii=False,
+                                       indent=2, sort_keys=True, allow_nan=False)
+            for t in (knowledge_text, evidence_text, manifest_text):
+                t.encode("utf-8")
+        except (ValueError, UnicodeEncodeError) as e:
+            raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
+        atomic_write_many(d, {"knowledge.jsonl": knowledge_text,
+                          "imported_pack_evidence.json": evidence_text,
+                          "manifest.json": manifest_text}, base=BASE)
     return {"ok": True, "package": str(path), "target_domain": target_domain,
             "source_domain": src_domain,
             "source_revision": manifest.get("source_revision"),

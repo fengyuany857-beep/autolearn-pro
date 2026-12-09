@@ -15,9 +15,17 @@ never written through. Staging files get exclusive random names and the
 destination is only ever replaced, never opened for writing. These are
 bounded guarantees: no protection is claimed against mutable mounts, a
 hostile same-UID peer adding links after the fstat checks, a directory
-being relocated mid-walk, or multi-file crashes (single writes are
-atomic; cross-file transactions are not). Hosts lacking the POSIX
-descriptor primitives fail closed with WorkspacePathError.
+being relocated mid-walk, or power-loss (durability is limited to
+fsync of the files and their parent directories). Hosts lacking the
+POSIX descriptor primitives fail closed with WorkspacePathError.
+
+Cross-file transactions (domain_txn / atomic_write_many / recover_txn):
+a domain's manifest+knowledge+evidence set is mutated under the
+domain's flock with a single-file journal. A crash mid-transaction
+leaves a .txn.json journal that the NEXT domain operation rolls
+forward before doing its own work, so the file set converges to the
+complete transaction instead of staying torn. The lock is advisory:
+it serializes cooperating processes only.
 """
 import errno
 import hashlib
@@ -379,3 +387,226 @@ def atomic_write(path, obj, *, base=None):
 def append_jsonl(path, obj, *, base=None):
     """Append one canonical-JSON record under the exclusive lock."""
     append_text(path, json.dumps(obj, ensure_ascii=False, sort_keys=True) + '\n', base=base)
+
+
+# ---------------------------------------------------------------- domain transactions
+_TXN_JOURNAL = ".txn.json"
+_TXN_LEAF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_TXN_STATE = {}
+
+
+def _txn_leaf_ok(name):
+    """A transaction entry names a plain leaf file — no separators, no
+    dot components, no hidden-nesting tricks."""
+    return isinstance(name, str) and _TXN_LEAF.fullmatch(name) is not None
+
+
+def recover_txn(dir, *, base=None):
+    """Roll a pending `.txn.json` journal in `dir` FORWARD to completion
+    (idempotent: entries already applied are simply rewritten). A
+    corrupt or unverifiable journal fails closed — nothing is changed
+    and the journal is left for manual review. Returns True when a
+    journal was recovered."""
+    journal = Path(dir) / _TXN_JOURNAL
+    with _parent(journal, base=base) as (fd, name):
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        _regular(st, name)
+        jfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                      dir_fd=fd)
+        try:
+            _regular(os.fstat(jfd), name)
+            with os.fdopen(os.dup(jfd), 'rb') as f:
+                raw = f.read()
+        finally:
+            os.close(jfd)
+    try:
+        doc = json.loads(raw.decode('utf-8'))
+        entries = doc["entries"] if doc.get("version") == 1 else None
+        if not isinstance(entries, list):
+            raise ValueError("bad journal shape")
+        for e in entries:
+            if (not isinstance(e, dict) or not _txn_leaf_ok(e.get("name"))
+                    or not isinstance(e.get("text"), str)
+                    or e.get("sha256") != sha256_text(e["text"])):
+                raise ValueError(f"bad journal entry {e!r}"[:120])
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
+        raise WorkspacePathError(
+            f"unverifiable transaction journal {journal}: state needs "
+            f"manual review ({e})") from e
+    for e in entries:
+        atomic_write_text(Path(dir) / e["name"], e["text"], base=base)
+    safe_unlink(journal, base=base)
+    return True
+
+
+@contextmanager
+def domain_txn(domain_dir, *, base):
+    """Exclusive domain transaction: flock on <domain_dir>/.lock plus
+    roll-forward recovery of a pending journal left by a crashed
+    transaction. Re-entrant within one process (a nested acquisition on
+    the same dir is a no-op — a second flock on a second fd in the same
+    process would deadlock); processes are serialized by the advisory
+    lock."""
+    key = str(_absolute(domain_dir))
+    depth = _TXN_STATE.get(key, 0)
+    if depth:
+        _TXN_STATE[key] = depth + 1
+        try:
+            yield
+        finally:
+            _TXN_STATE[key] = depth
+        return
+    with safe_lock(Path(domain_dir) / ".lock", base=base):
+        _TXN_STATE[key] = 1
+        try:
+            recover_txn(domain_dir, base=base)
+            yield
+        finally:
+            _TXN_STATE.pop(key, None)
+
+
+def atomic_write_many(dir, entries, *, base):
+    """Atomically commit a multi-file transaction inside `dir`:
+    {leaf_name: text} is journaled to <dir>/.txn.json first, then every
+    entry is replaced atomically, then the journal is removed. MUST be
+    called inside domain_txn(dir) — the journal only protects the set
+    when every writer holds the domain lock. A crash leaves the journal;
+    the next domain_txn rolls it forward."""
+    dir = Path(dir)
+    key = str(_absolute(dir))
+    if not _TXN_STATE.get(key):
+        raise WorkspacePathError(
+            f"atomic_write_many outside domain_txn: {dir}")
+    items = []
+    for name in sorted(entries):
+        if not _txn_leaf_ok(name):
+            raise WorkspacePathError(f"unsafe transaction leaf name {name!r}")
+        text = entries[name]
+        check_write_target(dir / name, base=base)
+        items.append({"name": name, "sha256": sha256_text(text),
+                      "text": text})
+    journal = json.dumps({"version": 1, "entries": items},
+                         ensure_ascii=False, sort_keys=True)
+    atomic_write_text(dir / _TXN_JOURNAL, journal, base=base)
+    for e in items:
+        atomic_write_text(dir / e["name"], e["text"], base=base)
+    safe_unlink(dir / _TXN_JOURNAL, base=base)
+
+
+def _read_regular(dir_fd, leaf):
+    """Read `leaf` (under dir fd `dir_fd`, already stat-verified by the
+    caller) through O_NOFOLLOW|O_NONBLOCK; a symlink or multi-link leaf
+    is refused. Returns the file bytes."""
+    sfd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                  dir_fd=dir_fd)
+    try:
+        _regular(os.fstat(sfd), leaf)
+        with os.fdopen(os.dup(sfd), 'rb') as f:
+            return f.read()
+    finally:
+        os.close(sfd)
+
+
+@contextmanager
+def safe_stage_dir(parent, *, base):
+    """Create an exclusive `.stage-<random>` working dir (mode 0700) under
+    `parent` for tool output that must not be trusted into the managed
+    namespace directly. Yields the stage Path; on exit every entry inside
+    it is removed without following links, then the dir itself."""
+    with _parent(parent, create=True, base=base, directory=True) as (pfd, _):
+        stage = None
+        for _ in range(64):
+            name = ".stage-" + secrets.token_hex(8)
+            try:
+                os.mkdir(name, 0o700, dir_fd=pfd)
+            except FileExistsError:
+                continue
+            stage = name
+            break
+        if stage is None:
+            raise WorkspacePathError(f"cannot create exclusive stage dir in {parent}")
+        try:
+            yield Path(parent) / stage
+        finally:
+            try:
+                st = os.stat(stage, dir_fd=pfd, follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    sfd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY
+                                  | os.O_NOFOLLOW, dir_fd=pfd)
+                    try:
+                        _clean_dir(sfd)
+                    finally:
+                        os.close(sfd)
+                    os.rmdir(stage, dir_fd=pfd)
+                else:
+                    os.unlink(stage, dir_fd=pfd)
+            except FileNotFoundError:
+                pass
+
+
+def _clean_dir(fd):
+    """Unlink every entry under an open dir fd without following links:
+    files/links unlinked, subdirs recursed into and removed."""
+    for name in os.listdir(fd):
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY
+                            | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _clean_dir(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
+def import_staged_file(stage_dir, name, dest, *, base):
+    """Import one expected product out of a stage dir into the managed
+    namespace: `stage_dir/name` must be a single-link regular file
+    reached no-follow (a symlinked or hardlinked tool product is
+    refused, never read through), then `dest` is replaced atomically."""
+    for c in (name,):
+        if c in ("", ".", "..") or "/" in c or "\\" in c or "\x00" in c:
+            raise WorkspacePathError(f"unsafe staged name {name!r}")
+    with _parent(Path(stage_dir) / name, base=base) as (fd, leaf):
+        _check_leaf(fd, leaf)
+        data = _read_regular(fd, leaf)
+    return atomic_write_bytes(dest, data, base=base)
+
+
+def _explicit_target(path):
+    """Canonicalize an operator-chosen output path: the parent directory
+    is resolved (operator-chosen directory symlinks are honoured, same
+    policy as resolve_base for the workspace root); everything below is
+    still walked no-follow by the writer."""
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    return p.parent.resolve() / p.name
+
+
+def write_explicit_bytes(path, data):
+    """Atomically write `data` to an operator-chosen path outside the
+    managed workspace base (CLI --out style destinations): the parent
+    is canonicalized, a symlink/hardlink/non-regular leaf is refused,
+    and the replace is atomic."""
+    return atomic_write_bytes(_explicit_target(path), data)
+
+
+def write_explicit_text(path, text):
+    """Text form of write_explicit_bytes (UTF-8)."""
+    return write_explicit_bytes(path, text.encode('utf-8'))
+
+
+def safe_copy_file(src, dst, *, base):
+    """Copy a single file into the managed namespace: `src` is opened
+    O_NOFOLLOW and must be a single-link regular file; `dst` is
+    atomically replaced under `base`."""
+    with _parent(src) as (fd, leaf):
+        _check_leaf(fd, leaf)
+        data = _read_regular(fd, leaf)
+    return atomic_write_bytes(dst, data, base=base)

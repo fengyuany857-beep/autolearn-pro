@@ -103,7 +103,7 @@ def run_probes(workspace=None, live=True, live_video=False,
     if workspace:
         os.environ["AUTOLEARN_BASE"] = str(Path(workspace).expanduser())
     from core import hostcap as hostcap_api
-    from core.ioutil import BASE, RUNS, DOMAINS, atomic_write, load_json, workspace_path
+    from core.ioutil import BASE, RUNS, DOMAINS, atomic_write, atomic_write_text, load_json, workspace_path, write_explicit_text
 
     results = []
 
@@ -322,7 +322,7 @@ def run_probes(workspace=None, live=True, live_video=False,
             try:
                 unit = {"knowledge_id": "k-doctor-probe-1", "claim": "doctor probe claim (scratch, deleted after readback)",
                         "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
-                (probe_dir / "knowledge.jsonl").write_text(json.dumps(unit, ensure_ascii=False) + "\n", encoding="utf-8")
+                atomic_write_text(probe_dir / "knowledge.jsonl", json.dumps(unit, ensure_ascii=False) + "\n", base=probe_dir)
                 back2 = [json.loads(ln) for ln in (probe_dir / "knowledge.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
                 ok2 = len(back2) == 1 and back2[0]["knowledge_id"] == "k-doctor-probe-1" and not fail("knowledge_persist")
                 results.append(_probe("knowledge_persist", "knowledge unit written and read back", "required", ok2,
@@ -417,7 +417,8 @@ def main(argv=None):
     report["summary"] = s
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
+        from core.ioutil import write_explicit_text
+        write_explicit_text(args.out, text)
     if args.json:
         print(text)
     else:

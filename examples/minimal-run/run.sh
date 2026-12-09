@@ -162,8 +162,10 @@ run "2. ingest local seed" python3 bin/autolearn.py --workspace "$AL" ingest --s
 run "3a. intent generate contract" python3 bin/intent.py generate --workspace "$AL" --intent "Learn the playable ranges of the violin and cello and the spelling of the C major triad, thoroughly" --material seeds/seed-minimal-ranges/section.txt --contract-id LEARN-MINIMAL-R8D --out contracts/LEARN-MINIMAL-R8D.json
 log ""
 log "===== 3b. DRAFT confirmation: attach to jrpg-orchestration + add learning_goals ====="
-python3 - "$AL/contracts/LEARN-MINIMAL-R8D.json" >>"$TRACE" 2>&1 <<'PYEOF'
-import json, sys
+SRC_ENV="$SRC" python3 - "$AL/contracts/LEARN-MINIMAL-R8D.json" >>"$TRACE" 2>&1 <<'PYEOF'
+import json, os, sys
+sys.path.insert(0, os.environ["SRC_ENV"])
+from core import ioutil as _ioutil
 p = sys.argv[1]
 c = json.load(open(p))
 c["domain_id"] = "jrpg-orchestration"
@@ -178,7 +180,7 @@ c["learning_goals"] = [
 ]
 c["max_steps"] = 10
 c["wall_time_limit_s"] = 600
-json.dump(c, open(p, "w"), ensure_ascii=False, indent=2, sort_keys=True)
+_ioutil.write_explicit_text(p, json.dumps(c, ensure_ascii=False, indent=2, sort_keys=True))
 print("domain_id set to:", c["domain_id"], "| seed_ids:", c["seed_ids"])
 print("learning_goals added:", [g["id"] + "=" + g["required_level"] for g in c["learning_goals"]])
 print("fee authorized:", (c.get("fee_authorization") or {}).get("authorized"))
@@ -228,8 +230,10 @@ run "10d. retest-pack" python3 bin/autolearn.py --workspace "$AL2" retest-pack -
 # The script fails if the tampered import unexpectedly SUCCEEDS.
 log ""
 log "===== 11. negative test: tampered pack ====="
-python3 - "$PACK" "$MH2/workspace/autolearn/tampered.kpack.zip" >>"$TRACE" 2>&1 <<'PYEOF'
-import json, sys, zipfile
+SRC_ENV="$SRC" python3 - "$PACK" "$MH2/workspace/autolearn/tampered.kpack.zip" >>"$TRACE" 2>&1 <<'PYEOF'
+import io, json, os, sys, zipfile
+sys.path.insert(0, os.environ["SRC_ENV"])
+from core import ioutil as _ioutil
 src, dst = sys.argv[1], sys.argv[2]
 z = zipfile.ZipFile(src)
 files = {n: z.read(n) for n in z.namelist()}
@@ -237,9 +241,11 @@ lines = files["knowledge.jsonl"].decode().splitlines()
 u = json.loads(lines[0]); u["claim"] = u["claim"] + " TAMPERED"
 lines[0] = json.dumps(u, ensure_ascii=False, sort_keys=True)
 files["knowledge.jsonl"] = ("\n".join(lines) + "\n").encode()
-with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as out:
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as out:
     for n, b in files.items():
         out.writestr(n, b)
+_ioutil.write_explicit_bytes(dst, buf.getvalue())
 print("tampered pack written:", dst)
 PYEOF
 log ""

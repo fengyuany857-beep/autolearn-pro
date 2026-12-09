@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.ioutil import (BASE, RUNS, atomic_write, load_json,
-                         sha256_text, workspace_path)
+                         safe_mkdir, sha256_text, workspace_path)
 
 UTC = timezone.utc
 
@@ -97,7 +97,7 @@ def _check_persistent_run():
         import tempfile
         base = BASE.resolve()
         workspace_path(base / "runs", base=base)
-        base.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(base)
         with tempfile.TemporaryDirectory(prefix=".hostcap-", dir=base) as td:
             probe_dir = Path(td)
             rec = {"probe": "persistent-run", "at": _now_iso(), "step_index": 1}

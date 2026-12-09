@@ -457,6 +457,7 @@ def _fast_required_check(workspace=None, *, probe_writes=True):
                           else ["workspace-writable"])
     try:
         import tempfile
+        _ioutil.safe_mkdir(base)
         with tempfile.TemporaryDirectory(prefix=".firstrun-probe-",
                                          dir=str(base)) as tmp:
             probe_dir = Path(tmp)

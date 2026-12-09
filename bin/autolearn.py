@@ -89,7 +89,8 @@ from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          atomic_write_text, atomic_write_bytes,
                          WorkspacePathError, identifier, workspace_path,
                          check_write_target, safe_lock, safe_mkdir,
-                         safe_unlink)
+                         safe_unlink, domain_txn, safe_stage_dir,
+                         import_staged_file)
 
 
 def atomic_write(path, obj):
@@ -548,10 +549,18 @@ def cmd_ingest(args):
         p = Path(args.source).expanduser()
         if p.exists() and p.suffix.lower() == ".pdf":
             rec["content_hash"] = sha256_file(p)
-            tmp = out_dir / "paper.txt"
             try:
-                r = subprocess.run(["pdftotext", "-layout", str(p), str(tmp)],
-                                   capture_output=True, text=True, timeout=120)
+                with safe_stage_dir(out_dir, base=BASE) as stage:
+                    tmp = stage / "paper.txt"
+                    r = subprocess.run(["pdftotext", "-layout", str(p), str(tmp)],
+                                       capture_output=True, text=True, timeout=120)
+                    stage_err = None
+                    if r.returncode == 0 and tmp.exists():
+                        try:
+                            import_staged_file(stage, "paper.txt",
+                                               out_dir / "paper.txt", base=BASE)
+                        except WorkspacePathError as e:
+                            stage_err = str(e)[:200]
             except FileNotFoundError:
                 # RC1 F-fix (a): a missing pdftotext is a degraded ingest, not a
                 # crash — leave an explicit UNREAD seed record.
@@ -559,8 +568,8 @@ def cmd_ingest(args):
             except Exception as e:
                 rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + str(e)[:200]]
             else:
-                if r.returncode == 0 and tmp.exists():
-                    text = tmp.read_text(encoding="utf-8", errors="replace")
+                if stage_err is None and r.returncode == 0 and (out_dir / "paper.txt").exists():
+                    text = (out_dir / "paper.txt").read_text(encoding="utf-8", errors="replace")
                     try:
                         pi = subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True, timeout=30)
                         m = re.search(r"Pages:\s*(\d+)", pi.stdout or "")
@@ -572,7 +581,7 @@ def cmd_ingest(args):
                     rec["missing_modalities"] = ["figures (not OCRed)", "formulas layout (text only)"]
                     rec["coverage"] = "FULL_TEXT_NO_FIGURES" if text.strip() else "EMPTY"
                 else:
-                    rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + r.stderr[:200]]
+                    rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + (stage_err or r.stderr)[:200]]
         else:
             rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["not a local PDF: " + args.source]
     elif args.kind == "video":
@@ -589,28 +598,36 @@ def cmd_ingest(args):
             # subtitle_fallback); the en-orig success path is unchanged.
             subtitle_track = None
             subtitle_attempts = []
-            for _lang, _tag in (("en-orig", "orig"), ("en", "auto")):
-                r = immunity.run_tool([str(yt), "--skip-download", "--write-auto-subs",
-                                       "--sub-langs", _lang, "--sub-format", "vtt",
-                                       "-o", str(out_dir / f"sub-{_tag}.%(ext)s"), args.source],
-                                      _tool_timeout(180, args.deadline_epoch), "yt-dlp-subtitles")
-                subtitle_attempts.append({"lang": _lang, "status": r["status"],
-                                          "wall_s": r["wall_s"]})
-                if sorted(out_dir.glob("*.vtt")):
-                    subtitle_track = "en-orig" if _tag == "orig" else "en-auto"
-                    break
-            rec["tool_call"] = {"label": "yt-dlp-subtitles", "status": r["status"],
-                                "wall_s": r["wall_s"]}
-            rec["subtitle_track"] = subtitle_track
-            rec["subtitle_fallback"] = subtitle_track == "en-auto"
-            rec["subtitle_attempts"] = subtitle_attempts
-            vtts = sorted(out_dir.glob("*.vtt"))
+            with safe_stage_dir(out_dir, base=BASE) as stage:
+                for _lang, _tag in (("en-orig", "orig"), ("en", "auto")):
+                    r = immunity.run_tool([str(yt), "--skip-download", "--write-auto-subs",
+                                           "--sub-langs", _lang, "--sub-format", "vtt",
+                                           "-o", str(stage / f"sub-{_tag}.%(ext)s"), args.source],
+                                          _tool_timeout(180, args.deadline_epoch), "yt-dlp-subtitles")
+                    subtitle_attempts.append({"lang": _lang, "status": r["status"],
+                                              "wall_s": r["wall_s"]})
+                    if sorted(stage.glob("*.vtt")):
+                        subtitle_track = "en-orig" if _tag == "orig" else "en-auto"
+                        break
+                rec["tool_call"] = {"label": "yt-dlp-subtitles", "status": r["status"],
+                                    "wall_s": r["wall_s"]}
+                rec["subtitle_track"] = subtitle_track
+                rec["subtitle_fallback"] = subtitle_track == "en-auto"
+                rec["subtitle_attempts"] = subtitle_attempts
+                vtts = sorted(stage.glob("*.vtt"))
+                if vtts:
+                    try:
+                        import_staged_file(stage, vtts[0].name,
+                                           out_dir / vtts[0].name, base=BASE)
+                    except WorkspacePathError:
+                        vtts = []
             cues = []
             if vtts:
-                cues = _parse_vtt_cues(vtts[0])
+                vtt = out_dir / vtts[0].name
+                cues = _parse_vtt_cues(vtt)
                 atomic_write(out_dir / "cues.json", cues)
                 rec["cues"] = {"count": len(cues), "file": "cues.json"}
-                raw = vtts[0].read_text(encoding="utf-8", errors="replace")
+                raw = vtt.read_text(encoding="utf-8", errors="replace")
                 lines, seen = [], set()
                 for ln in raw.splitlines():
                     ln = re.sub(r"<[^>]+>", "", ln).strip()
@@ -649,44 +666,59 @@ def cmd_ingest(args):
             # "worst" is unreliable here (format unavailable without a JS
             # runtime; --js-runtimes node instead wakes a dead POT-provider
             # server on 127.0.0.1:4416), so pin known-good itags.
-            dl_args = [str(yt), "-f", "134+140/134",
-                       "-o", str(out_dir / "video.%(ext)s"), args.source]
-            dl = immunity.run_tool(dl_args, _tool_timeout(300, args.deadline_epoch), "yt-dlp-download")
-            rec["download_call"] = {"label": "yt-dlp-download", "status": dl["status"],
-                                    "wall_s": dl["wall_s"]}
-            vids = sorted(out_dir.glob("video.*"))
-            vids = [v for v in vids if v.suffix.lower() in (".mp4", ".webm", ".mkv", ".mov")]
-            if vids:
-                v = vids[0]
-                probe = immunity.run_tool(["ffprobe", "-v", "quiet", "-print_format", "json",
-                                           "-show_format", "-show_streams", str(v)],
-                                          _tool_timeout(60, args.deadline_epoch), "ffprobe")
-                if probe["returncode"] == 0:
-                    info = json.loads(probe["stdout"])
-                    dur = float(info.get("format", {}).get("duration", 0) or 0)
-                    rec["video_streams"] = info
-                    rec["observed_modalities"] += ["video frames", "audio stream metadata"]
-                    mm = _video_multimodal(out_dir, v, dur, cues, args.deadline_epoch)
-                    frames = [out_dir / f["file"] for f in mm["frames"]]
-                    rec["frames_extracted"] = [f["file"] for f in mm["frames"]]
-                    rec["frame_selection"] = mm["frame_selection"]
-                    rec["energy_contour"] = mm["contour"]
-                    rec["timeline"] = mm["timeline"]
-                    rec["av_crosscheck"] = mm["av_crosscheck"]
-                    if (out_dir / "audio-sample.wav").exists():
-                        rec["audio_sample"] = "audio-sample.wav (first 30s, 16kHz mono; level only, no transcription)"
-                    rec["missing_modalities"] = [m for m in rec.get("missing_modalities", [])
-                                                 if "video frames" not in m and "music audio" not in m]
-                    rec["download"] = {"status": "OK", "format": "134+140"}
-                    rec["parse"] = {"subtitles": "ok", "frames": len(frames), "audio_sample": "ok"}
-                    rec["understanding"] = {"status": "subtitle-derived only", "claims": len(rec.get("extracted_claims", []))}
-                    rec["missing_modalities"] += ["score notation in frames (not OCRed)", "speech-to-text (subtitles only, no ASR)"]
-                    if rec.get("coverage") == "TRANSCRIPT_ONLY":
-                        rec["coverage"] = "TRANSCRIPT_PLUS_FRAMES"
-                safe_unlink(v, base=BASE)
-            else:
-                rec["missing_modalities"] += ["video frames (download failed)", "audio sample (download failed)"]
-                rec["video_download_tail"] = (dl["stderr"] or dl["stdout"])[-300:]
+            with safe_stage_dir(out_dir, base=BASE) as stage:
+                dl_args = [str(yt), "-f", "134+140/134",
+                           "-o", str(stage / "video.%(ext)s"), args.source]
+                dl = immunity.run_tool(dl_args, _tool_timeout(300, args.deadline_epoch), "yt-dlp-download")
+                rec["download_call"] = {"label": "yt-dlp-download", "status": dl["status"],
+                                        "wall_s": dl["wall_s"]}
+                vids = sorted(stage.glob("video.*"))
+                vids = [v for v in vids if v.suffix.lower() in (".mp4", ".webm", ".mkv", ".mov")]
+                if vids:
+                    v = vids[0]
+                    probe = immunity.run_tool(["ffprobe", "-v", "quiet", "-print_format", "json",
+                                               "-show_format", "-show_streams", str(v)],
+                                              _tool_timeout(60, args.deadline_epoch), "ffprobe")
+                    if probe["returncode"] == 0:
+                        info = json.loads(probe["stdout"])
+                        dur = float(info.get("format", {}).get("duration", 0) or 0)
+                        rec["video_streams"] = info
+                        rec["observed_modalities"] += ["video frames", "audio stream metadata"]
+                        mm = _video_multimodal(stage, v, dur, cues, args.deadline_epoch)
+                        # Only the expected products are imported out of
+                        # the stage; the downloaded video itself is
+                        # discarded with the stage dir.
+                        frames = []
+                        for f in mm["frames"]:
+                            try:
+                                import_staged_file(stage, f["file"],
+                                                   out_dir / f["file"], base=BASE)
+                            except WorkspacePathError:
+                                continue
+                            frames.append(out_dir / f["file"])
+                        try:
+                            import_staged_file(stage, "audio-sample.wav",
+                                               out_dir / "audio-sample.wav", base=BASE)
+                        except WorkspacePathError:
+                            pass
+                        rec["frames_extracted"] = [f.name for f in frames]
+                        rec["frame_selection"] = mm["frame_selection"]
+                        rec["energy_contour"] = mm["contour"]
+                        rec["timeline"] = mm["timeline"]
+                        rec["av_crosscheck"] = mm["av_crosscheck"]
+                        if (out_dir / "audio-sample.wav").exists():
+                            rec["audio_sample"] = "audio-sample.wav (first 30s, 16kHz mono; level only, no transcription)"
+                        rec["missing_modalities"] = [m for m in rec.get("missing_modalities", [])
+                                                     if "video frames" not in m and "music audio" not in m]
+                        rec["download"] = {"status": "OK", "format": "134+140"}
+                        rec["parse"] = {"subtitles": "ok", "frames": len(frames), "audio_sample": "ok"}
+                        rec["understanding"] = {"status": "subtitle-derived only", "claims": len(rec.get("extracted_claims", []))}
+                        rec["missing_modalities"] += ["score notation in frames (not OCRed)", "speech-to-text (subtitles only, no ASR)"]
+                        if rec.get("coverage") == "TRANSCRIPT_ONLY":
+                            rec["coverage"] = "TRANSCRIPT_PLUS_FRAMES"
+                else:
+                    rec["missing_modalities"] += ["video frames (download failed)", "audio sample (download failed)"]
+                    rec["video_download_tail"] = (dl["stderr"] or dl["stdout"])[-300:]
         except Exception as e:
             rec["missing_modalities"] += [f"frames/audio extraction failed: {e}"[:160]]
     elif args.kind == "audio":
@@ -807,7 +839,7 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
     # written through. The domain dir itself is created by safe_lock.
     for path in (mpath, kpath, d / ".lock"):
         check_write_target(path, base=BASE)
-    with safe_lock(d / ".lock", base=BASE):
+    with domain_txn(d, base=BASE):
         man = load_manifest(domain_id)
         if expected_revision is not None and man["revision"] != expected_revision:
             return {"ok": False, "error": "revision conflict",
@@ -941,7 +973,7 @@ def _record_counterexample(domain_id, knowledge_id, note):
     if not kpath.exists():
         return False, False
     d, _, _ = domain_paths(domain_id)
-    with safe_lock(d / ".lock", base=BASE):
+    with domain_txn(d, base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         found, contested = immunity.record_counterexample(units, knowledge_id, note)
         if found:
@@ -971,7 +1003,7 @@ def _link_passed_test_to_base(domain_id, item, result):
         return {"linked": False, "reason": f"domain file missing for {domain_id}"}
     for path in (d / "manifest.json", kpath):
         check_write_target(path, base=BASE)
-    with safe_lock(d / ".lock", base=BASE):
+    with domain_txn(d, base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         base = next((u for u in units if u.get("knowledge_id") == base_kid), None)
         if base is None:
@@ -1924,52 +1956,53 @@ def cmd_regress(args):
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
     adapter = _load_adapter(domain)
-    units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    report = {"domain": domain, "regressed_at": now_iso(), "results": []}
-    changed = False
-    for u in units:
-        if u.get("zone") != "VALIDATED":
-            continue
-        entry = {"knowledge_id": u.get("knowledge_id"), "verdict": None, "problems": []}
-        if not u.get("tests"):
-            rebuilt, problems = _rebuild_tests_from_steps(domain, u)
-            if rebuilt:
-                u["tests"] = rebuilt
-                entry["rebuilt_tests"] = True
-                changed = True
-            else:
-                entry["problems"] = problems
-        if not entry.get("problems"):
-            ok, problems = adapter.verify_test_evidence(u) if hasattr(adapter, "verify_test_evidence") else (bool(u.get("tests")), ["adapter has no verifier"])
-            entry["problems"] = problems
-            if not ok:
-                entry["verdict"] = "DEMOTED"
-                u["zone"] = "CANDIDATE"
-                u["demoted_at"] = now_iso()
-                u["demotion_reason"] = "; ".join(problems)[:300]
-                changed = True
-            else:
-                entry["verdict"] = "KEPT"
-        else:
-            entry["verdict"] = "DEMOTED"
-            u["zone"] = "CANDIDATE"
-            u["demoted_at"] = now_iso()
-            u["demotion_reason"] = "; ".join(entry["problems"])[:300]
-            changed = True
-        report["results"].append(entry)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     report_path = d / f"regress-{stamp}.json"
     check_write_target(report_path, base=BASE)
-    if changed:
-        manifest = load_json(mpath)
-        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
-        manifest["revision"] = manifest.get("revision", 0) + 1
-        atomic_write(mpath, manifest)
-        report["manifest_revision"] = manifest["revision"]
-    report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
-                         "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
-                         "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
-    atomic_write(report_path, report)
+    report = {"domain": domain, "regressed_at": now_iso(), "results": []}
+    with domain_txn(d, base=BASE):
+        units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        changed = False
+        for u in units:
+            if u.get("zone") != "VALIDATED":
+                continue
+            entry = {"knowledge_id": u.get("knowledge_id"), "verdict": None, "problems": []}
+            if not u.get("tests"):
+                rebuilt, problems = _rebuild_tests_from_steps(domain, u)
+                if rebuilt:
+                    u["tests"] = rebuilt
+                    entry["rebuilt_tests"] = True
+                    changed = True
+                else:
+                    entry["problems"] = problems
+            if not entry.get("problems"):
+                ok, problems = adapter.verify_test_evidence(u) if hasattr(adapter, "verify_test_evidence") else (bool(u.get("tests")), ["adapter has no verifier"])
+                entry["problems"] = problems
+                if not ok:
+                    entry["verdict"] = "DEMOTED"
+                    u["zone"] = "CANDIDATE"
+                    u["demoted_at"] = now_iso()
+                    u["demotion_reason"] = "; ".join(problems)[:300]
+                    changed = True
+                else:
+                    entry["verdict"] = "KEPT"
+            else:
+                entry["verdict"] = "DEMOTED"
+                u["zone"] = "CANDIDATE"
+                u["demoted_at"] = now_iso()
+                u["demotion_reason"] = "; ".join(entry["problems"])[:300]
+                changed = True
+            report["results"].append(entry)
+        if changed:
+            manifest = load_json(mpath)
+            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
+            manifest["revision"] = manifest.get("revision", 0) + 1
+            atomic_write(mpath, manifest)
+            report["manifest_revision"] = manifest["revision"]
+        report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
+                             "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
+                             "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
+        atomic_write(report_path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
@@ -1986,23 +2019,24 @@ def cmd_finalize(args):
     # R7: the segment_end marker is one-shot — finalize consumes it so a
     # later standalone finalize on the resumed run does not re-report
     # SEGMENT_END; the stop_reason in the checkpoint keeps the record.
-    if reason == "SEGMENT_END":
-        ckpt["state"] = "PAUSED"
-        ckpt["stop_reason"] = reason
-        ckpt.pop("segment_end", None)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "segment_paused", stop_reason=reason, resumable=True,
-                  note="segment allowance spent; re-invoke run-loop to resume under the same frozen contract")
-    elif reason == "ACTIVE":
-        # No verdict yet: leave state and stop_reason exactly as they are.
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "finalize_checked", stop_reason=reason)
-    else:
-        ckpt["state"] = "TERMINATED"
-        ckpt["stop_reason"] = reason
-        ckpt.pop("segment_end", None)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "finalized", stop_reason=reason)
+    with domain_txn(Path(run_dir), base=BASE):
+        if reason == "SEGMENT_END":
+            ckpt["state"] = "PAUSED"
+            ckpt["stop_reason"] = reason
+            ckpt.pop("segment_end", None)
+            _save_checkpoint(run_dir, ckpt)
+            log_event(run_dir, "segment_paused", stop_reason=reason, resumable=True,
+                      note="segment allowance spent; re-invoke run-loop to resume under the same frozen contract")
+        elif reason == "ACTIVE":
+            # No verdict yet: leave state and stop_reason exactly as they are.
+            _save_checkpoint(run_dir, ckpt)
+            log_event(run_dir, "finalize_checked", stop_reason=reason)
+        else:
+            ckpt["state"] = "TERMINATED"
+            ckpt["stop_reason"] = reason
+            ckpt.pop("segment_end", None)
+            _save_checkpoint(run_dir, ckpt)
+            log_event(run_dir, "finalized", stop_reason=reason)
     # RC1-D: when the run is still live (ACTIVE) but carries a recorded
     # pause reason (a SEGMENT_END pause whose one-shot marker was already
     # consumed by an earlier finalize), report the recorded reason — not
@@ -2110,10 +2144,14 @@ def cmd_promote(args):
                 target, validated, passed, _adapter, seeds, evidence_verdicts)
     if not ok:
         if any("conflict with VALIDATED" in p for p in problems):
-            target["zone"] = "QUARANTINED"
-            target["quarantined_at"] = now_iso()
-            target["quarantine_reason"] = "; ".join(problems)[:500]
-            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
+            with domain_txn(d, base=BASE):
+                lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
+                if target is not None and target.get("zone") not in ("VALIDATED", "QUARANTINED", "REVOKED"):
+                    target["zone"] = "QUARANTINED"
+                    target["quarantined_at"] = now_iso()
+                    target["quarantine_reason"] = "; ".join(problems)[:500]
+                    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
             print(json.dumps({"ok": False, "error": "promotion refused: conflict detected; unit QUARANTINED",
                               "problems": problems, "notes": notes,
                               "knowledge_id": args.knowledge_id, "zone": "QUARANTINED"}, ensure_ascii=False))
@@ -2126,34 +2164,54 @@ def cmd_promote(args):
         print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
                           "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
         return 2
-    target["zone"] = "VALIDATED"
-    target["claim_type"] = ctype
-    target["promoted_at"] = now_iso()
-    # R8-B: a VALIDATED unit without verification_kind is flagged by
-    # audit, and promote is the only path that creates VALIDATED units
-    # without one (adapter practice commits stamp their own kind).
-    # Stamp the admitted claim type when the unit carries none; never
-    # overwrite one the unit or the adapter already set. "FACT" /
-    # "THEORY" are established verification_kind values (the generic
-    # adapter uses "FACT"); METHOD falls back to its claim type the
-    # same way. This changes no admission decision — it only records
-    # how the unit was verified.
-    target.setdefault("verification_kind", ctype)
-    if target.get("evidence_path") == "single-authoritative-norm":
-        target["promoted_by"] = ("R7-B single-authoritative-norm path "
-                                 "(evidence verdicts filed with the promote call)")
-        target["promotion_path"] = "single-authoritative-norm"
-        if evidence_verdicts is not None:
-            target["evidence_verdicts"] = evidence_verdicts
-    else:
-        target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
-    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
-    manifest["revision"] = manifest.get("revision", 0) + 1
-    atomic_write(DOMAINS / domain / "manifest.json", manifest)
-    print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
-                      "claim_type": ctype, "notes": notes,
-                      "revision": manifest["revision"], "evidence": passed.get(target["test_ids"][0].split(":", 1)[1]) if target.get("test_ids") else None}, ensure_ascii=False))
-    return 0
+    with domain_txn(d, base=BASE):
+        # Re-read under the lock: the rows and revision checked above
+        # could have moved since the pre-check.
+        lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
+        if target is None:
+            print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
+            return 2
+        if target.get("zone") == "VALIDATED":
+            print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
+            return 0
+        if target.get("zone") in ("QUARANTINED", "REVOKED"):
+            print(json.dumps({"ok": False, "error": f"promotion refused: unit is {target['zone']}",
+                              "knowledge_id": args.knowledge_id}, ensure_ascii=False))
+            return 2
+        manifest = load_json(DOMAINS / domain / "manifest.json")
+        if args.expected_revision is not None and manifest.get("revision") != args.expected_revision:
+            print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
+                              "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
+            return 2
+        target["zone"] = "VALIDATED"
+        target["claim_type"] = ctype
+        target["promoted_at"] = now_iso()
+        # R8-B: a VALIDATED unit without verification_kind is flagged by
+        # audit, and promote is the only path that creates VALIDATED units
+        # without one (adapter practice commits stamp their own kind).
+        # Stamp the admitted claim type when the unit carries none; never
+        # overwrite one the unit or the adapter already set. "FACT" /
+        # "THEORY" are established verification_kind values (the generic
+        # adapter uses "FACT"); METHOD falls back to its claim type the
+        # same way. This changes no admission decision — it only records
+        # how the unit was verified.
+        target.setdefault("verification_kind", ctype)
+        if target.get("evidence_path") == "single-authoritative-norm":
+            target["promoted_by"] = ("R7-B single-authoritative-norm path "
+                                     "(evidence verdicts filed with the promote call)")
+            target["promotion_path"] = "single-authoritative-norm"
+            if evidence_verdicts is not None:
+                target["evidence_verdicts"] = evidence_verdicts
+        else:
+            target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
+        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
+        manifest["revision"] = manifest.get("revision", 0) + 1
+        atomic_write(DOMAINS / domain / "manifest.json", manifest)
+        print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
+                          "claim_type": ctype, "notes": notes,
+                          "revision": manifest["revision"], "evidence": passed.get(target["test_ids"][0].split(":", 1)[1]) if target.get("test_ids") else None}, ensure_ascii=False))
+        return 0
 
 def _load_domain_units(domain):
     _, _, kpath = domain_paths(domain)
@@ -2179,13 +2237,26 @@ def cmd_quarantine(args):
     if target.get("zone") == "REVOKED":
         print(json.dumps({"ok": False, "error": "cannot quarantine a REVOKED unit"}, ensure_ascii=False))
         return 2
-    target["zone"] = "QUARANTINED"
-    target["quarantined_at"] = now_iso()
-    target["quarantine_reason"] = args.reason or "manual quarantine"
-    _write_domain_units(kpath, units)
-    print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "QUARANTINED",
-                      "reason": target["quarantine_reason"]}, ensure_ascii=False))
-    return 0
+    d, _, _ = domain_paths(domain)
+    with domain_txn(d, base=BASE):
+        kpath, units = _load_domain_units(domain)
+        if kpath is None:
+            print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
+            return 2
+        target = next((u for u in units if u.get("knowledge_id") == args.knowledge_id), None)
+        if target is None:
+            print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
+            return 2
+        if target.get("zone") == "REVOKED":
+            print(json.dumps({"ok": False, "error": "cannot quarantine a REVOKED unit"}, ensure_ascii=False))
+            return 2
+        target["zone"] = "QUARANTINED"
+        target["quarantined_at"] = now_iso()
+        target["quarantine_reason"] = args.reason or "manual quarantine"
+        _write_domain_units(kpath, units)
+        print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "QUARANTINED",
+                          "reason": target["quarantine_reason"]}, ensure_ascii=False))
+        return 0
 
 def cmd_revoke(args):
     """Revoke a knowledge unit (R4 task 1.7): mark it REVOKED with a reason,
@@ -2217,26 +2288,6 @@ def cmd_revoke(args):
     if target.get("zone") == "REVOKED":
         print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": kid, "zone": "REVOKED"}, ensure_ascii=False))
         return 0
-    # dependents: tests referencing it, prerequisites naming it, evidence
-    # pointing at it, or a claim that embeds its id
-    dependents = []
-    for u in units:
-        if u.get("knowledge_id") == kid:
-            continue
-        refs = []
-        for t in (u.get("test_ids") or []):
-            if isinstance(t, str) and kid in t:
-                refs.append(f"test_id {t}")
-        for t in (u.get("tests") or []):
-            if t.get("knowledge_id") == kid:
-                refs.append("bound test knowledge_id")
-        if kid in (u.get("prerequisites") or []):
-            refs.append("prerequisite")
-        if kid in (u.get("evidence_ids") or []) or kid in (u.get("source_lineage") or []):
-            refs.append("evidence/source_lineage")
-        if refs:
-            dependents.append({"knowledge_id": u.get("knowledge_id"),
-                               "zone_before": u.get("zone"), "refs": refs})
     # packages that list the unit id
     packages = []
     pkg_dir = BASE / "packages"
@@ -2247,21 +2298,53 @@ def cmd_revoke(args):
                     packages.append(pf.name)
             except Exception:
                 pass
-    target["zone"] = "REVOKED"
-    target["revoked_at"] = now_iso()
-    target["revoke_reason"] = args.reason or "revoked"
-    demoted = []
-    for d in dependents:
-        u = next(x for x in units if x.get("knowledge_id") == d["knowledge_id"])
-        if u.get("zone") == "VALIDATED":
-            u["zone"] = "CANDIDATE"
-            u["demoted_at"] = now_iso()
-            u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
-            demoted.append(d["knowledge_id"])
-    manifest = load_json(mpath)
-    _write_domain_units(kpath, units)
-    manifest["revision"] = manifest.get("revision", 0) + 1
-    atomic_write(mpath, manifest)
+    with domain_txn(ddir, base=BASE):
+        # Re-read under the lock: rows and zone state checked above may
+        # have moved since the pre-check.
+        kpath, units = _load_domain_units(domain)
+        if kpath is None:
+            print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
+            return 2
+        target = next((u for u in units if u.get("knowledge_id") == kid), None)
+        if target is None:
+            print(json.dumps({"ok": False, "error": f"unit not found: {kid}"}, ensure_ascii=False))
+            return 2
+        if target.get("zone") == "REVOKED":
+            print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": kid, "zone": "REVOKED"}, ensure_ascii=False))
+            return 0
+        dependents = []
+        for u in units:
+            if u.get("knowledge_id") == kid:
+                continue
+            refs = []
+            for t in (u.get("test_ids") or []):
+                if isinstance(t, str) and kid in t:
+                    refs.append(f"test_id {t}")
+            for t in (u.get("tests") or []):
+                if t.get("knowledge_id") == kid:
+                    refs.append("bound test knowledge_id")
+            if kid in (u.get("prerequisites") or []):
+                refs.append("prerequisite")
+            if kid in (u.get("evidence_ids") or []) or kid in (u.get("source_lineage") or []):
+                refs.append("evidence/source_lineage")
+            if refs:
+                dependents.append({"knowledge_id": u.get("knowledge_id"),
+                                   "zone_before": u.get("zone"), "refs": refs})
+        target["zone"] = "REVOKED"
+        target["revoked_at"] = now_iso()
+        target["revoke_reason"] = args.reason or "revoked"
+        demoted = []
+        for d in dependents:
+            u = next(x for x in units if x.get("knowledge_id") == d["knowledge_id"])
+            if u.get("zone") == "VALIDATED":
+                u["zone"] = "CANDIDATE"
+                u["demoted_at"] = now_iso()
+                u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
+                demoted.append(d["knowledge_id"])
+        manifest = load_json(mpath)
+        _write_domain_units(kpath, units)
+        manifest["revision"] = manifest.get("revision", 0) + 1
+        atomic_write(mpath, manifest)
     # run regress for real and record its summary in the report
     reg = subprocess.run(_child_argv("regress", "--domain", domain),
                          capture_output=True, text=True, timeout=120)
@@ -2333,17 +2416,18 @@ def cmd_eval(args):
     return 0
 
 def cmd_publish(args):
-    _, mpath, _ = domain_paths(args.domain)
-    man = load_manifest(args.domain)
+    d, mpath, _ = domain_paths(args.domain)
     if args.status == "PUBLISHED" and not args.approved:
         print(json.dumps({"ok": False, "error": "PUBLISHED requires --approved (independent examiner or explicit user approval)"}, ensure_ascii=False))
         return 2
-    man["status"] = args.status
-    man["updated_at"] = now_iso()
-    atomic_write(mpath, man)
-    print(json.dumps({"ok": True, "domain": args.domain, "status": args.status,
-                      "revision": man["revision"]}, ensure_ascii=False))
-    return 0
+    with domain_txn(d, base=BASE):
+        man = load_manifest(args.domain)
+        man["status"] = args.status
+        man["updated_at"] = now_iso()
+        atomic_write(mpath, man)
+        print(json.dumps({"ok": True, "domain": args.domain, "status": args.status,
+                          "revision": man["revision"]}, ensure_ascii=False))
+        return 0
 
 def cmd_apply(args):
     """Router: apply a published/candidate domain package to a fresh task.
