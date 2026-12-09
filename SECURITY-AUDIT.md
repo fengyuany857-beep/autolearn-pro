@@ -379,7 +379,7 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 
 - **根因**：b6 中 `atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)` 位于 `domain_txn(run_dir)` 之前；当 `runs/<id>/.txn.json` 被硬链接毒化时，`cmd_create_run(force=True)` 虽抛出 `WorkspacePathError` 且 `runs/<id>/` 与 `outside` 不变，但 `contracts/<cid>.json` 与 `contracts/` 元数据已被替换。
 - **b7 修复**：在 `safe_mkdir(run_dir)` 之前对全部 `_RUN_LEAVES` 与 `contracts/<cid>.json` 执行 `check_write_target(..., base=BASE)` 预检，并将 `atomic_write(contract_path, c)` 移入 `with domain_txn(run_dir, base=BASE):` 且置于锁内非存在复核之后。由此，毒化 `.txn.json`（硬链接/符号链接/损坏 JSON）或毒化叶（硬链接 `checkpoint.json` 或 `contracts/<cid>.json`）均在首次写入前 fail-closed，整棵工作区树（含 `contracts/`、`runs/`、`outside`、哨兵）零变化。
-- **逐入口写入范围说明（不以共享 helper 代替入口范围）**：`cmd_create_run` 涉及两个不同目录（`contracts/<cid>.json` 单文件 `atomic_write` 与 `runs/<id>/{contract.json,ledger.json,checkpoint.json,events.jsonl}` 的 `_save_run_txn` 联合日志）；毒化/并发拒绝时整树零写入，但若在 `atomic_write(contract_path, c)` 完成之后、`_save_run_txn` 写入 `.txn.json` 之前发生崩溃，仍存在跨目录非联合窗口（已如实登记）。
+- **逐入口写入范围说明（不以共享 helper 代替入口范围）**：`cmd_create_run` 涉及两个不同目录（`contracts/<cid>.json` 单文件 `atomic_write` 与 `runs/<id>/{contract.json,ledger.json,checkpoint.json,events.jsonl}` 的 `_save_run_txn` 联合日志）；注（b8 修正）：b7 当时对“毒化/并发拒绝时整树零写入”未限定 `.lock` 存在前提，独立复验 b7（V7-01）证实锁缺失+损坏日志会经 `safe_lock(O_CREAT)` 新增 `.lock`，现已由 b8 `check_txn_journal` 预检修复并精确限定前提（见下方 b8 章节）。若在 `atomic_write(contract_path, c)` 完成之后、`_save_run_txn` 写入 `.txn.json` 之前发生崩溃，仍存在跨目录非联合窗口（已由 b7 独立 exit73 动态证实并登记，不得把 V6-02/V7-01 毒化拒绝通过外推到此窗口）。
 - **回归证据**（`tests/test_txn_b7.py::V602CreateRunForcePoisonRefusalTests`，2 项）：复用 `create-race.py` 毒化场景，验证 `.txn.json` 硬链接/符号链接/损坏 JSON 以及硬链接 `checkpoint.json`/`contracts/<cid>.json` 下 `tree_snapshot(self.root)`（含 `contracts/`）完全不变，附合法 `--force` 重建对照。
 
 ### 必修缺口三：B-14 内置无锁域读者清单补齐（静态核对源码）
@@ -417,3 +417,39 @@ b3/b4 拒绝用例在 `tests/test_txn_b4.py` 中以整棵临时工作区+哨兵�
 | 请求文件 + `decision_request` 事件两次写窗口 | `decision-requests/round-N.json` 与 `events.jsonl` 锁内顺序两次写 | 未修残余（无风险所有人签署） | 独立 exit73 已证实可留下请求文件而缺事件 |
 | R1 / R3 / R4 / R8 与 B-15 无锁 run 读者（完整清单） | 跨命名空间/外部副作用/PID 复用/无锁读 | 未修残余（无风险所有人签署） | 清单已补齐；R1/R3 看 `recovered`/`commit_duplicate`，R4 比对域与 `knowledge_committed` |
 | B-14 无锁域读者（含 `intent.scan_domains`、`transfer.freeze_corpus_snapshot`） | 单文件原子替换，无全局快照 | 维持定界（清单已补齐） | 见上方 B-14 清单与语料抓取边界 |
+
+## P0-02 b8 续修（V7-01/V7-02 修复、读者边界细化与残余收口）
+
+独立复验 b7（`INDEPENDENT-VERIFICATION-b7.md` §3–§5、`verify-clean-b7/evidence/`）动态确认两项新边界缺口（V7-01、V7-02）与文档细化项，并重证实跨目录/子目录崩溃残余。b8 逐项修复与收口如下（修复方自验，待独立复核）：
+
+### 必修缺口一：V7-01 损坏 journal 且锁缺失时，拒绝不再创建 `.lock`（已修并精确限定前提，待独立复核）
+
+- **根因**：b7 中 `domain_txn` 先调用 `safe_lock(run_dir / ".lock")`（`O_CREAT`）取得锁，随后才由 `recover_txn` 校验 `.txn.json`；当 `run_dir` 存在损坏 `.txn.json` 且 `.lock` 缺失时，`cmd_create_run(force=True)` 虽抛 `WorkspacePathError` 且合同/状态/哨兵不变，但新增了 `runs/<id>/.lock` 并修改了 `runs/<id>` 目录元数据（`INDEPENDENT-VERIFICATION-b7.md` §3、`journal-corrupt-no-lock`）。
+- **b8 修复**：在 `core/ioutil.py` 新增只读预检函数 `check_txn_journal(dir, *, base=None)`（`O_NOFOLLOW` + 单链接常规文件检查 + JSON/schema/SHA-256 校验，不创建任何文件），在 `bin/autolearn.py::cmd_create_run`（`safe_mkdir` 之前）与 `core/ioutil.py::domain_txn`（`safe_lock` 之前）均先调用 `check_txn_journal`，同时保留锁内 `recover_txn` 的权威校验与前滚。
+- **精确写入边界与前提（不再使用无前提绝对措辞）**：
+  - 静态存在损坏/硬链接/符号链接 `.txn.json` 时，无论 `.lock` 存在或缺失，`cmd_create_run(force=True)` 与 `domain_txn` 均在创建 `.lock` 之前 fail-closed，全树快照（含 `.lock` 仍不存在、`run_dir` 目录元数据、`contracts/`、`outside/`、哨兵）零变化。
+  - 若在预检通过之后、进入 `safe_lock` 之前存在并发/恶意修改 `.txn.json` 且原 `.lock` 缺失，`safe_lock(O_CREAT)` 仍会先创建 `.lock` 再由锁内 `recover_txn` 拒绝（同 UID 恶意替锁/并发毒化属已排除模型）。
+- **回归证据**（`tests/test_txn_b8.py::V701NoLockPoisonJournalRefusalTests`，3 项）：覆盖无 `.lock` 下损坏 JSON/硬链接/符号链接 `.txn.json` 拒绝全树零变化（`.lock` 不存在）、已有 `.lock` 毒化对照、无 `.lock`/有 `.lock` 合法 `--force` 重建对照，以及直接 `domain_txn` 无 `.lock` 损坏日志拒绝对照。
+
+### 必修缺口二：V7-02 `cmd_decision_request` 移除锁前 `_load_run`，确保有效 journal 可到达恢复（已修，待独立复核）
+
+- **根因**：`bin/autolearn.py:1697` 在进入 `domain_txn(run_dir, base=BASE)` 前调用 `_load_run(args.run)` 并丢弃读取结果、只取 `run_dir`；当真实 `create` 在 `events.jsonl` 写入前崩溃（exit 73）留下合法 `.txn.json` 而 `ledger.json` 尚未落盘时，直接调用 `cmd_decision_request` 会在到达 `domain_txn` 前抛 `FileNotFoundError(ledger.json)`（`verify-clean-b7/prelock-reader-probe.py`），且该前置读未列入 b7 读者清单。
+- **b8 修复**：将 `bin/autolearn.py:1698` 改为 `run_dir = _run_dir(args.run)`（与 `cmd_enqueue`/`cmd_cancel` 一致），仅校验路径与 `_RUN_LEAVES`、不读取 run 状态文件；真正 `_load_run(args.run)` 仅在 `domain_txn(run_dir, base=BASE)` 前滚 `.txn.json` 之后执行。
+- **回归证据**（`tests/test_txn_b8.py::V702DecisionRequestRecoveryRouteTests`，2 项）：复用 `prelock-reader-probe.py` 同一对照——真实 `cmd_create_run` 子进程在 `events.jsonl` 写入前 `os._exit(73)` 留下 `.txn.json` 且无 `ledger.json`，立即调用真实 `cmd_decision_request` 返回 rc 0、前滚恢复 `ledger.json`/`events.jsonl`、写出 `decision-requests/round-1.json` 并追加 `decision_request` 事件，哨兵不变；另附无 `.lock` 损坏日志拒绝零写入对照。
+
+### 必修缺口三：文档准确性细化（逐项核对源码）
+
+- **B-14 历史文件兼容读取单列**：`core/kpack.py:318–335::imported_passed_attestations` 无域锁读取历史文件 `imported_passed_steps.json`，经 `imported_passed_steps`（`:338`）与 `imported_test_ok`（`:366`）调用；当前 `import_pack` 将证据写入 `imported_pack_evidence.json`，故此项为历史文件兼容读取边界，已在 `FINDINGS.json` B-14、`LIMITATIONS.md` §16 与本节单列，不声称与当前 journal 存在新的动态 torn-state 漏洞。
+- **B-15 读者清单与 b7 五项修正复核**：`cmd_decision_request` 锁前 `_load_run` 已在 b8 移除并说明；其余 B-15 无锁 run 读者清单与 b7 的五项文档修正（`log_event` 锁内追加归类、`publish PUBLISHED` 提前返回限定、b6 测试证据归属、b5 历史强断言限定、`follow_up.open`）均经核对保留、无回退。
+
+### b8 变更写入点与残余处置总表
+
+| 项 | 写入模式 / 边界 | 当前状态（修复侧，待独立复验） | 对应测试 / 察觉方式 |
+|---|---|---|---|
+| V7-01（损坏/链接 `.txn.json` 且无 `.lock` 时创建 `.lock`） | `check_txn_journal` 只读预检前置到 `safe_mkdir` / `safe_lock` 之前；保留锁内 `recover_txn` | 已修并限定前提（待独立复验） | `tests/test_txn_b8.py::V701NoLockPoisonJournalRefusalTests`（3 项：无锁/有锁毒化拒绝全树不变 + 合法 `--force` 对照 + 直接 `domain_txn`） |
+| V7-02（`cmd_decision_request` 锁前 `_load_run` 阻断恢复） | 锁前改为 `_run_dir(args.run)`，仅在 `domain_txn` 前滚后读状态 | 已修（待独立复验） | `tests/test_txn_b8.py::V702DecisionRequestRecoveryRouteTests`（2 项：exit73 留 `.txn.json` 缺 `ledger.json` 后恢复成功 + 损坏日志无锁拒绝） |
+| V6-01 / V6-02（既有 `.lock`） | 见 b7 表 | b7 独立复验在限定协作锁/已有 `.lock` 范围内成立 | `test_txn_b7` 4/4 + `INDEPENDENT-VERIFICATION-b7.md` §2–§3 |
+| `cmd_create_run` 跨目录崩溃窗口（`contracts/<cid>.json` vs `runs/<id>/`） | 两目录非联合写；b7 独立 exit73 证实可留下新全局合同与旧 run 合同且无 `.txn.json` | 未修残余（无风险所有人签署；不得把 V6-02/V7-01 毒化拒绝外推到此窗口） | `verify-clean-b7/extra-probes.py::cross_directory_crash` |
+| `decision-requests/round-N.json` + `decision_request` 事件两次写窗口 | 锁内顺序两次写，子目录不走联合日志 | 未修残余（无风险所有人签署） | b6/b7 独立 exit73 均已证实可留下请求文件而缺事件 |
+| B-15 R1 / R3 / R4 / R8 与剩余无锁 run 读者 | 跨命名空间/外部副作用/PID 复用/无锁读（`cmd_decision_request` 已移出，其余 8 类仍在） | 未修残余（无风险所有人签署） | 完整清单见 `LIMITATIONS.md` §16；R1/R3 看 `recovered`/`commit_duplicate`，R4 比对域与 `knowledge_committed` |
+| B-14 无锁域读者（含 `intent.scan_domains`、`transfer.freeze_corpus_snapshot`、`kpack.imported_passed_attestations`） | 单文件原子替换，无全局快照 | 维持定界（清单已补齐并单列历史兼容读取） | 见 `LIMITATIONS.md` §16 与 `FINDINGS.json` B-14 |

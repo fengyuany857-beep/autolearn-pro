@@ -68,3 +68,10 @@
 - B-14 / B-15 清单补齐：B-14 内置无锁域读者补入 `core/intent.py::scan_domains` 与 `core/transfer.py::freeze_corpus_snapshot`（并说明语料抓取边界）；B-15 无锁 run 读者补入 `cmd_report`、`core/kpack._collect_passed_steps`、`_rebuild_tests_for_unit`、`cmd_run_loop` 锁外 `_load_run`、`cmd_eval`/`cmd_submit_proposal` 锁前读与 `core/transfer.freeze_corpus_snapshot`。
 - 文档准确化（5 项）：`log_event` 从“单文件原子写”拆出为“锁内单文件追加（`O_APPEND`+`flock`+`fsync`，非原子 rename）”；`LIMITATIONS.md` §16 `publish` 无 `--approved` 限定为 `PUBLISHED`（`CANDIDATE` 会入锁）；修正 `REPRODUCTION-REPORT.md` b6 对 `decision_request`/`rounds` 的证据归属；显式区分 b5 历史断言与 b6/b7 现行边界；`FINDINGS.json` `follow_up.open` 补入 V6-01/V6-02 与独立证实的请求+事件两次写崩溃残余。
 - 回归：`test_txn_b7` 4/4（新）、`test_txn_b6` 17/17、`test_txn_b5` 14/14、`test_txn_b4` 16/16、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。
+
+## P0-02 b8 V7-01/V7-02 修复、读者边界细化与残余收口
+
+- `core/ioutil.py` + `bin/autolearn.py`（V7-01）：新增只读预检 `check_txn_journal(dir, *, base=None)`，在 `cmd_create_run` 调用 `safe_mkdir` 前与 `domain_txn` 调用 `safe_lock` 前预检 `.txn.json`（保留锁内 `recover_txn`），使静态损坏/硬链接/符号链接 `.txn.json` 在 `.lock` 缺失状态下也于建锁前 fail-closed（全树零变化、`.lock` 不创建）；并精确限定并发预检后毒化前提，移除无前提绝对整树零写入措辞。
+- `bin/autolearn.py`（V7-02）：`cmd_decision_request` 锁前 `_load_run(args.run)` 改为 `_run_dir(args.run)`，仅在 `domain_txn` 前滚 `.txn.json` 后读取 run 状态，解决合法 `.txn.json` 存在而 `ledger.json` 缺失时在恢复前抛 `FileNotFoundError` 的阻断问题。
+- 文档准确化与残余收口：B-14 单列历史兼容读取 `core/kpack.py:318–335::imported_passed_attestations`（经 `imported_passed_steps`/`imported_test_ok` 读旧 `imported_passed_steps.json`）；B-15 移出已修复的 `cmd_decision_request` 锁前读并保留其余 8 类无锁 run 读者、R1/R3/R4/R8、请求+事件两次写窗口及 `cmd_create_run` 跨目录崩溃窗口（明确不得将 V6-02/V7-01 毒化拒绝外推至跨目录窗口）；保留 b7 五项文档修正不回退。
+- 回归：`test_txn_b8` 5/5（新）、`test_txn_b7` 4/4、`test_txn_b6` 17/17、`test_txn_b5` 14/14、`test_txn_b4` 16/16、`test_txn_b3` 25/25、`test_safe_writes` 15/15、`test_security_kpack` 66/66、`test_safe_writes_b2` 37/37、`test_legacy_import_b2` 6/6、`test_rc1a_fix2`（真实 first-run runner）14/0。P0-02 不关闭：修复侧验证非独立验收，远端验收因无审批通道仍阻塞。

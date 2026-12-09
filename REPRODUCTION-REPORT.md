@@ -86,3 +86,17 @@
   - A 在 `events.jsonl` 写入前 `os._exit(73)` 崩溃后，并发 B（`force=False`）前滚 A 的日志并拒绝（rc 2），A 的合同与事件完整保留。
   - 毒化 `.txn.json`（硬链接/符号链接/损坏 JSON）及硬链接 `checkpoint.json`/`contracts/<cid>.json` 下 `cmd_create_run(force=True)` 全部 fail-closed，`tree_snapshot(self.root)`（含 `contracts/`、`runs/`、`outside`、哨兵）完全不变；附合法 `--force` 重建对照。
 - **仍未覆盖：** `cmd_create_run` 在 `atomic_write(contracts/<cid>.json)` 与 `_save_run_txn` 写入 `.txn.json` 之间的跨目录崩溃窗口、真实断电/存储故障、同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、B-15 残余（R1/R3/R4/R8、请求+事件两次写窗口、完整无锁 run 读者）、B-14 无锁域读者与跨命名空间快照、长任务/真实付费副作用/全部插件、远端克隆/安装验收、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。
+
+## P0-02 b8 续查证据
+
+- **修复前行为（以独立复验 b7 为准，未重放旧漏洞）：** `INDEPENDENT-VERIFICATION-b7.md` §3–§4 与 `verify-clean-b7/` 动态确认：
+  - V7-01（`journal-corrupt-no-lock`）：在保留损坏 `.txn.json` 且移除 `.lock` 的 run 上调用真实 `cmd_create_run(force=True)`，虽抛 `WorkspacePathError` 且合同/状态/哨兵不变，但 `safe_lock(O_CREAT)` 新增了 `runs/<id>/.lock` 并改变目录元数据。
+  - V7-02（`prelock-reader-probe.py`）：真实 `cmd_create_run` 在 `events.jsonl` 写入前 `os._exit(73)` 留下合法 `.txn.json` 且缺失 `ledger.json`；立即调用 `cmd_decision_request` 时，锁前 `_load_run(args.run)` 抛 `FileNotFoundError(ledger.json)`，未能到达 `domain_txn` 恢复入口。
+  - 跨目录崩溃窗口（`extra-probes.py::cross_directory_crash`）与请求/事件两次写窗口（`independent-checks.py`）均由 exit73 再次证实。
+- **b8 修复差异：**
+  - `core/ioutil.py` 新增只读预检 `check_txn_journal(dir, *, base=None)`，在 `domain_txn` 调用 `safe_lock` 前与 `bin/autolearn.py::cmd_create_run` 调用 `safe_mkdir` 前预检 `.txn.json`（保留锁内 `recover_txn`）。
+  - `bin/autolearn.py::cmd_decision_request` 将锁前 `_load_run(args.run)` 改为 `_run_dir(args.run)`，仅在 `domain_txn` 前滚后读取 run 状态。
+- **无害构造与崩溃/拒绝证据：** `tests/test_txn_b8.py`（5 项）使用全新临时目录与无害哨兵：
+  - V7-01：无 `.lock` 下损坏 JSON/硬链接/符号链接 `.txn.json` 触发 `cmd_create_run(force=True)` 均抛 `WorkspacePathError`，`tree_snapshot(self.root)`（含 `.lock` 仍不存在、`run_dir` 元数据、`contracts/`、`outside/`、哨兵）完全不变；另含已有 `.lock` 毒化对照、无 `.lock`/有 `.lock` 合法 `--force` 重建对照，以及直接 `domain_txn` 无 `.lock` 损坏日志拒绝对照。
+  - V7-02：真实 `cmd_create_run` 子进程在 `events.jsonl` 前 `os._exit(73)` 留下 `.txn.json` 且缺 `ledger.json`，立即调用真实 `cmd_decision_request` 返回 rc 0、前滚恢复 `ledger.json` 与 `events.jsonl`、写出 `decision-requests/round-1.json` 并记录 `decision_request` 事件，哨兵不变；另含无 `.lock` 损坏日志拒绝对照。
+- **仍未覆盖：** `cmd_create_run` 跨目录崩溃窗口（`contracts/<cid>.json` 与 `runs/<id>/`，已由 b7 exit73 证实，不得把 V6-02/V7-01 毒化拒绝外推到此窗口）、`decision-requests/round-N.json` + `events.jsonl` 两次写崩溃窗口、B-15 R1/R3/R4/R8 与剩余无锁 run 读者、B-14 无锁域读者与跨命名空间快照、预检后并发毒化竞态/同 UID 恶意替锁/挂载/目录迁移/检查后新增硬链接、真实断电与存储故障、长任务/真实付费副作用/全部插件、远端克隆/安装验收、GP-002 正式审计、LICENSE/权属/盲测封存。修复侧验证不是独立验收。
