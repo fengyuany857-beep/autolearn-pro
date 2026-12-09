@@ -4,6 +4,13 @@ description: 自主进修元技能。用户明确要求学习、深入研究以�
 ---
 # AutoLearn Pro v1.0 — 候选规范
 
+> **Current-semantics note (security-hardening branch):** this Skill text
+> is shipped verbatim and its install/automation wording is historical.
+> On this branch the executor **never installs anything itself** —
+> `first-run` is a manual-only plan + your typed consent (see
+> `INSTALL.md`); `bootstrap --allow-install`/`--yes` are recognised but
+> refuse. Read `INSTALL.md` and the `first-run` prompts as authoritative.
+
 ## 入口
 识别用户本轮真实意图：LEARN（进修）、UNDERSTAND（仅理解/总结）、APPLY（使用已有能力）、RESUME（恢复或继续）、MAINTAIN（维护）。单纯分享材料不自动启动学习、付费或持久化。学习指令可极短，例如「学这个，自己拓展，10小时」。并行解析任务，避免把总结请求变成长期任务。
 

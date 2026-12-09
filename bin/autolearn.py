@@ -69,7 +69,6 @@ Design honesty notes (do not remove):
   between steps loses nothing.
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
-import fcntl
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -84,9 +83,42 @@ from core import firstrun as firstrun_api
 from core import kpack as kpack_api
 from core import model_adapter as model_api
 from core import naming as naming_api
+from core import ioutil as _io
 from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          LOGS, ADAPTERS, sha256_file, sha256_text, load_json,
-                         atomic_write, append_jsonl)
+                         atomic_write_text, atomic_write_bytes,
+                         WorkspacePathError, identifier, workspace_path,
+                         check_write_target, check_txn_journal, safe_lock, safe_mkdir,
+                         safe_unlink, domain_txn, safe_stage_dir,
+                         import_staged_file, atomic_write_many)
+
+
+def atomic_write(path, obj):
+    """JSON write routed through the managed-write layer with the
+    workspace base enforced — kept under the historical name because
+    adapters and older scripts import it from this module."""
+    return _io.atomic_write(path, obj, base=BASE)
+
+
+def append_jsonl(path, obj):
+    """Locked single-record JSONL append with base=BASE enforced (same
+    historical-name reasoning as atomic_write)."""
+    return _io.append_jsonl(path, obj, base=BASE)
+
+
+def _manifest_json(man):
+    """Manifest serialization identical to atomic_write's (canonical
+    JSON, indent 2, sorted keys) — used when the manifest travels inside
+    a multi-file transaction instead of being written alone."""
+    return json.dumps(man, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _units_jsonl(units):
+    """knowledge.jsonl serialization identical to _write_domain_units /
+    the legacy atomic_write_text form."""
+    return "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n"
+
+
 from core import research_tools as _rt
 # Compatibility re-exports: adapters and older scripts used to import these
 # names from autolearn. They now live in core.research_tools.
@@ -114,22 +146,16 @@ def _is_holdout_path(path):
         return False
 
 def log_event(run_dir, event, **kw):
+    run_dir = Path(run_dir)
     rec = {"ts": now_iso(), "event": event}
     rec.update(kw)
-    append_jsonl(Path(run_dir) / "events.jsonl", rec)
+    with domain_txn(run_dir, base=BASE):
+        append_jsonl(run_dir / "events.jsonl", rec)
     return rec
 
-class Lock:
-    """Exclusive file lock for single-writer runs (flock)."""
-    def __init__(self, path):
-        self.path = Path(path); self.f = None
-    def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.f = open(self.path, "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
-        return self
-    def __exit__(self, *a):
-        fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
+# Locks moved to core.ioutil.safe_lock: the lock file is opened through
+# the no-follow descriptor walk and verified a single-link regular file
+# under flock — a planted link is refused before the critical section.
 
 # ---------------------------------------------------------------- probe
 def cmd_transfer_check(args):
@@ -158,8 +184,9 @@ def cmd_transfer_check(args):
                       "evidence_file": args.evidence}, ensure_ascii=False, indent=2))
     return 0 if ok else 2
 
-def cmd_probe(_args):
+def cmd_probe(args):
     checks = {}
+    live = not getattr(args, "no_live", False)
     def check(name, ok, detail):
         checks[name] = {"ok": ok if ok is None else bool(ok), "detail": str(detail)}
     check("python", True, sys.version.split()[0])
@@ -182,13 +209,17 @@ def cmd_probe(_args):
             __import__(mod); check(f"lib:{mod}", True, "available")
         except Exception:
             check(f"lib:{mod}", False, "not installed (paper parsing uses pdftotext)")
-    # network: real fetch of a small public page
-    try:
-        import requests
-        r = requests.get("https://example.com", timeout=10, headers={"User-Agent": "AutoLearn-Pro-probe/1.0"})
-        check("network:public-fetch", r.status_code == 200, f"HTTP {r.status_code} example.com")
-    except Exception as e:
-        check("network:public-fetch", False, str(e)[:200])
+    # network: real fetch of a small public page — only in live mode;
+    # --no-live never opens egress and reports the check unknown.
+    if live:
+        try:
+            import requests
+            r = requests.get("https://example.com", timeout=10, headers={"User-Agent": "AutoLearn-Pro-probe/1.0"})
+            check("network:public-fetch", r.status_code == 200, f"HTTP {r.status_code} example.com")
+        except Exception as e:
+            check("network:public-fetch", False, str(e)[:200])
+    else:
+        check("network:public-fetch", None, "skipped (--no-live): no egress opened")
     # scheduler / billing: not verifiable from inside this process
     check("scheduler:cron", None, "UNKNOWN from executor: cron jobs are created by Muse runtime (cron.add), not by this script")
     check("billing:live", None, "UNKNOWN: no live billing API visible to executor; cost recorded as steps/wall-time, USD unknown")
@@ -203,7 +234,7 @@ def cmd_probe(_args):
     # R5 (task 2): measured host capabilities + the run mode they imply.
     # A capability the probe cannot measure is reported as degraded, never
     # assumed present.
-    _host = hostcap_api.snapshot()
+    _host = hostcap_api.snapshot(live=live)
     out = {"probe_at": now_iso(), "executor_version": EXECUTOR_VERSION,
            "ok": ok, "unknown": unk, "failed_or_absent": bad, "checks": checks,
            "host_capabilities": _host,
@@ -219,6 +250,20 @@ REQUIRED_CONTRACT_FIELDS = ["contract_id", "intent", "goal", "domain_id",
 
 def validate_contract_data(c):
     errors, warnings = [], []
+    # Managed-namespace names are validated as identifiers BEFORE any
+    # path is derived from them (run dir, contract file, domain dir,
+    # seed dirs) — a malformed name is an error, never normalized away.
+    for label, val in (("contract_id", c.get("contract_id")),
+                       ("domain_id", c.get("domain_id"))):
+        try:
+            identifier(val, label)
+        except WorkspacePathError as e:
+            errors.append(str(e))
+    for sid in (c.get("seed_ids") or []):
+        try:
+            identifier(sid, "seed_id")
+        except WorkspacePathError as e:
+            errors.append(str(e))
     for f in REQUIRED_CONTRACT_FIELDS:
         if f not in c or c[f] in (None, "", []):
             errors.append(f"missing required field: {f}")
@@ -265,14 +310,24 @@ def cmd_create_run(args):
         print(json.dumps({"ok": False, "errors": errors, "warnings": warnings}, ensure_ascii=False, indent=2))
         return 2
     run_id = c["contract_id"] + "-r1" if args.run_id is None else args.run_id
-    run_dir = RUNS / run_id
+    # Preflight every managed path BEFORE the first mkdir/write: the run
+    # dir and the contract file must validate inside the workspace
+    # namespace (no traversal, no symlinked component).
+    run_dir = workspace_path(RUNS, identifier(run_id, "run id"))
+    contract_path = workspace_path(CONTRACTS, identifier(c["contract_id"], "contract_id") + ".json")
+    workspace_path(DOMAINS, identifier(c["domain_id"], "domain_id"))
+    # Every fixed run leaf this command will write is preflighted BEFORE
+    # the first mkdir — a symlinked leaf is refused, never written through.
+    for name in _RUN_LEAVES:
+        workspace_path(run_dir, name)
+        check_write_target(run_dir / name, base=BASE)
+    check_write_target(contract_path, base=BASE)
     if run_dir.exists() and not args.force:
         print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
         return 2
-    run_dir.mkdir(parents=True, exist_ok=True)
+    check_txn_journal(run_dir, base=BASE)
+    safe_mkdir(run_dir, base=BASE)
     c = dict(c); c["state"] = "READY"; c["revision"] = c.get("revision", 1)
-    atomic_write(run_dir / "contract.json", c)
-    atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)
     ledger = {"run_id": run_id, "contract_id": c["contract_id"],
               "limits": {"wall_time_limit_s": c.get("wall_time_limit_s"),
                          "max_steps": c.get("max_steps"),
@@ -283,13 +338,20 @@ def cmd_create_run(args):
                        "model_inference_s": None},
               "timing_note": "model_inference_s is None: the executor cannot measure Muse's thinking time; wall_s covers the whole run, executor_s covers adapter/script time, tool_s covers subprocess time",
               "reserved": {"steps": 0}, "status": "OPEN", "created_at": now_iso()}
-    atomic_write(run_dir / "ledger.json", ledger)
     ckpt = {"run_id": run_id, "domain_id": c["domain_id"], "contract_revision": c.get("revision", 1),
             "state": "READY", "step_index": 0, "completed_steps": [],
             "knowledge_committed": [], "queue": [], "pending": [],
             "stop_reason": None, "started_at": None, "updated_at": now_iso()}
-    atomic_write(run_dir / "checkpoint.json", ckpt)
-    log_event(run_dir, "run_created", contract_id=c["contract_id"], warnings=warnings)
+    with domain_txn(run_dir, base=BASE):
+        if not args.force and any((run_dir / name).exists() for name in ("contract.json", "ledger.json", "checkpoint.json", "events.jsonl")):
+            print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
+            return 2
+        atomic_write(contract_path, c)
+        _save_run_txn(
+            run_dir, ledger=ledger, ckpt=ckpt,
+            events=[("run_created", {"contract_id": c["contract_id"], "warnings": warnings})],
+            extra={"contract.json": json.dumps(c, ensure_ascii=False, indent=2, sort_keys=True)},
+        )
     print(json.dumps({"ok": True, "run_id": run_id, "run_dir": str(run_dir),
                       "state": "READY", "warnings": warnings}, ensure_ascii=False, indent=2))
     return 0
@@ -461,8 +523,19 @@ def cmd_ingest(args):
            "access_date": now_iso(), "observed_modalities": [],
            "missing_modalities": [], "coverage": None,
            "extracted_claim_ids": [], "license_or_access": "recorded as given; no paywall bypass attempted"}
-    out_dir = SEEDS / seed_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # The seed directory is managed namespace: validate the id and the
+    # target (incl. leaf symlinks) BEFORE any write. The --source file
+    # itself is the user's explicit input and is not namespace-checked.
+    seed_id = identifier(seed_id, "seed id")
+    rec["seed_id"] = seed_id
+    out_dir = workspace_path(SEEDS, seed_id)
+    # Fixed leafs ingest can write — preflighted BEFORE the first mkdir.
+    # Tool-generated names (sub-*.vtt, video.*, frame-*.jpg) come from the
+    # tools' own -o patterns inside out_dir, which itself is validated.
+    for leaf in ("seed.json", "extracted.txt", "paper.txt", "cues.json",
+                 "audio-sample.wav"):
+        workspace_path(out_dir, leaf)
+    safe_mkdir(out_dir, base=BASE)
     text = ""
     if args.kind == "local":
         p = Path(args.source).expanduser()
@@ -499,10 +572,18 @@ def cmd_ingest(args):
         p = Path(args.source).expanduser()
         if p.exists() and p.suffix.lower() == ".pdf":
             rec["content_hash"] = sha256_file(p)
-            tmp = out_dir / "paper.txt"
             try:
-                r = subprocess.run(["pdftotext", "-layout", str(p), str(tmp)],
-                                   capture_output=True, text=True, timeout=120)
+                with safe_stage_dir(out_dir, base=BASE) as stage:
+                    tmp = stage / "paper.txt"
+                    r = subprocess.run(["pdftotext", "-layout", str(p), str(tmp)],
+                                       capture_output=True, text=True, timeout=120)
+                    stage_err = None
+                    if r.returncode == 0 and tmp.exists():
+                        try:
+                            import_staged_file(stage, "paper.txt",
+                                               out_dir / "paper.txt", base=BASE)
+                        except WorkspacePathError as e:
+                            stage_err = str(e)[:200]
             except FileNotFoundError:
                 # RC1 F-fix (a): a missing pdftotext is a degraded ingest, not a
                 # crash — leave an explicit UNREAD seed record.
@@ -510,8 +591,8 @@ def cmd_ingest(args):
             except Exception as e:
                 rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + str(e)[:200]]
             else:
-                if r.returncode == 0 and tmp.exists():
-                    text = tmp.read_text(encoding="utf-8", errors="replace")
+                if stage_err is None and r.returncode == 0 and (out_dir / "paper.txt").exists():
+                    text = (out_dir / "paper.txt").read_text(encoding="utf-8", errors="replace")
                     try:
                         pi = subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True, timeout=30)
                         m = re.search(r"Pages:\s*(\d+)", pi.stdout or "")
@@ -523,7 +604,7 @@ def cmd_ingest(args):
                     rec["missing_modalities"] = ["figures (not OCRed)", "formulas layout (text only)"]
                     rec["coverage"] = "FULL_TEXT_NO_FIGURES" if text.strip() else "EMPTY"
                 else:
-                    rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + r.stderr[:200]]
+                    rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["pdftotext failed: " + (stage_err or r.stderr)[:200]]
         else:
             rec["coverage"] = "UNREAD"; rec["missing_modalities"] = ["not a local PDF: " + args.source]
     elif args.kind == "video":
@@ -540,28 +621,36 @@ def cmd_ingest(args):
             # subtitle_fallback); the en-orig success path is unchanged.
             subtitle_track = None
             subtitle_attempts = []
-            for _lang, _tag in (("en-orig", "orig"), ("en", "auto")):
-                r = immunity.run_tool([str(yt), "--skip-download", "--write-auto-subs",
-                                       "--sub-langs", _lang, "--sub-format", "vtt",
-                                       "-o", str(out_dir / f"sub-{_tag}.%(ext)s"), args.source],
-                                      _tool_timeout(180, args.deadline_epoch), "yt-dlp-subtitles")
-                subtitle_attempts.append({"lang": _lang, "status": r["status"],
-                                          "wall_s": r["wall_s"]})
-                if sorted(out_dir.glob("*.vtt")):
-                    subtitle_track = "en-orig" if _tag == "orig" else "en-auto"
-                    break
-            rec["tool_call"] = {"label": "yt-dlp-subtitles", "status": r["status"],
-                                "wall_s": r["wall_s"]}
-            rec["subtitle_track"] = subtitle_track
-            rec["subtitle_fallback"] = subtitle_track == "en-auto"
-            rec["subtitle_attempts"] = subtitle_attempts
-            vtts = sorted(out_dir.glob("*.vtt"))
+            with safe_stage_dir(out_dir, base=BASE) as stage:
+                for _lang, _tag in (("en-orig", "orig"), ("en", "auto")):
+                    r = immunity.run_tool([str(yt), "--skip-download", "--write-auto-subs",
+                                           "--sub-langs", _lang, "--sub-format", "vtt",
+                                           "-o", str(stage / f"sub-{_tag}.%(ext)s"), args.source],
+                                          _tool_timeout(180, args.deadline_epoch), "yt-dlp-subtitles")
+                    subtitle_attempts.append({"lang": _lang, "status": r["status"],
+                                              "wall_s": r["wall_s"]})
+                    if sorted(stage.glob("*.vtt")):
+                        subtitle_track = "en-orig" if _tag == "orig" else "en-auto"
+                        break
+                rec["tool_call"] = {"label": "yt-dlp-subtitles", "status": r["status"],
+                                    "wall_s": r["wall_s"]}
+                rec["subtitle_track"] = subtitle_track
+                rec["subtitle_fallback"] = subtitle_track == "en-auto"
+                rec["subtitle_attempts"] = subtitle_attempts
+                vtts = sorted(stage.glob("*.vtt"))
+                if vtts:
+                    try:
+                        import_staged_file(stage, vtts[0].name,
+                                           out_dir / vtts[0].name, base=BASE)
+                    except WorkspacePathError:
+                        vtts = []
             cues = []
             if vtts:
-                cues = _parse_vtt_cues(vtts[0])
+                vtt = out_dir / vtts[0].name
+                cues = _parse_vtt_cues(vtt)
                 atomic_write(out_dir / "cues.json", cues)
                 rec["cues"] = {"count": len(cues), "file": "cues.json"}
-                raw = vtts[0].read_text(encoding="utf-8", errors="replace")
+                raw = vtt.read_text(encoding="utf-8", errors="replace")
                 lines, seen = [], set()
                 for ln in raw.splitlines():
                     ln = re.sub(r"<[^>]+>", "", ln).strip()
@@ -600,44 +689,59 @@ def cmd_ingest(args):
             # "worst" is unreliable here (format unavailable without a JS
             # runtime; --js-runtimes node instead wakes a dead POT-provider
             # server on 127.0.0.1:4416), so pin known-good itags.
-            dl_args = [str(yt), "-f", "134+140/134",
-                       "-o", str(out_dir / "video.%(ext)s"), args.source]
-            dl = immunity.run_tool(dl_args, _tool_timeout(300, args.deadline_epoch), "yt-dlp-download")
-            rec["download_call"] = {"label": "yt-dlp-download", "status": dl["status"],
-                                    "wall_s": dl["wall_s"]}
-            vids = sorted(out_dir.glob("video.*"))
-            vids = [v for v in vids if v.suffix.lower() in (".mp4", ".webm", ".mkv", ".mov")]
-            if vids:
-                v = vids[0]
-                probe = immunity.run_tool(["ffprobe", "-v", "quiet", "-print_format", "json",
-                                           "-show_format", "-show_streams", str(v)],
-                                          _tool_timeout(60, args.deadline_epoch), "ffprobe")
-                if probe["returncode"] == 0:
-                    info = json.loads(probe["stdout"])
-                    dur = float(info.get("format", {}).get("duration", 0) or 0)
-                    rec["video_streams"] = info
-                    rec["observed_modalities"] += ["video frames", "audio stream metadata"]
-                    mm = _video_multimodal(out_dir, v, dur, cues, args.deadline_epoch)
-                    frames = [out_dir / f["file"] for f in mm["frames"]]
-                    rec["frames_extracted"] = [f["file"] for f in mm["frames"]]
-                    rec["frame_selection"] = mm["frame_selection"]
-                    rec["energy_contour"] = mm["contour"]
-                    rec["timeline"] = mm["timeline"]
-                    rec["av_crosscheck"] = mm["av_crosscheck"]
-                    if (out_dir / "audio-sample.wav").exists():
-                        rec["audio_sample"] = "audio-sample.wav (first 30s, 16kHz mono; level only, no transcription)"
-                    rec["missing_modalities"] = [m for m in rec.get("missing_modalities", [])
-                                                 if "video frames" not in m and "music audio" not in m]
-                    rec["download"] = {"status": "OK", "format": "134+140"}
-                    rec["parse"] = {"subtitles": "ok", "frames": len(frames), "audio_sample": "ok"}
-                    rec["understanding"] = {"status": "subtitle-derived only", "claims": len(rec.get("extracted_claims", []))}
-                    rec["missing_modalities"] += ["score notation in frames (not OCRed)", "speech-to-text (subtitles only, no ASR)"]
-                    if rec.get("coverage") == "TRANSCRIPT_ONLY":
-                        rec["coverage"] = "TRANSCRIPT_PLUS_FRAMES"
-                v.unlink()
-            else:
-                rec["missing_modalities"] += ["video frames (download failed)", "audio sample (download failed)"]
-                rec["video_download_tail"] = (dl["stderr"] or dl["stdout"])[-300:]
+            with safe_stage_dir(out_dir, base=BASE) as stage:
+                dl_args = [str(yt), "-f", "134+140/134",
+                           "-o", str(stage / "video.%(ext)s"), args.source]
+                dl = immunity.run_tool(dl_args, _tool_timeout(300, args.deadline_epoch), "yt-dlp-download")
+                rec["download_call"] = {"label": "yt-dlp-download", "status": dl["status"],
+                                        "wall_s": dl["wall_s"]}
+                vids = sorted(stage.glob("video.*"))
+                vids = [v for v in vids if v.suffix.lower() in (".mp4", ".webm", ".mkv", ".mov")]
+                if vids:
+                    v = vids[0]
+                    probe = immunity.run_tool(["ffprobe", "-v", "quiet", "-print_format", "json",
+                                               "-show_format", "-show_streams", str(v)],
+                                              _tool_timeout(60, args.deadline_epoch), "ffprobe")
+                    if probe["returncode"] == 0:
+                        info = json.loads(probe["stdout"])
+                        dur = float(info.get("format", {}).get("duration", 0) or 0)
+                        rec["video_streams"] = info
+                        rec["observed_modalities"] += ["video frames", "audio stream metadata"]
+                        mm = _video_multimodal(stage, v, dur, cues, args.deadline_epoch)
+                        # Only the expected products are imported out of
+                        # the stage; the downloaded video itself is
+                        # discarded with the stage dir.
+                        frames = []
+                        for f in mm["frames"]:
+                            try:
+                                import_staged_file(stage, f["file"],
+                                                   out_dir / f["file"], base=BASE)
+                            except WorkspacePathError:
+                                continue
+                            frames.append(out_dir / f["file"])
+                        try:
+                            import_staged_file(stage, "audio-sample.wav",
+                                               out_dir / "audio-sample.wav", base=BASE)
+                        except WorkspacePathError:
+                            pass
+                        rec["frames_extracted"] = [f.name for f in frames]
+                        rec["frame_selection"] = mm["frame_selection"]
+                        rec["energy_contour"] = mm["contour"]
+                        rec["timeline"] = mm["timeline"]
+                        rec["av_crosscheck"] = mm["av_crosscheck"]
+                        if (out_dir / "audio-sample.wav").exists():
+                            rec["audio_sample"] = "audio-sample.wav (first 30s, 16kHz mono; level only, no transcription)"
+                        rec["missing_modalities"] = [m for m in rec.get("missing_modalities", [])
+                                                     if "video frames" not in m and "music audio" not in m]
+                        rec["download"] = {"status": "OK", "format": "134+140"}
+                        rec["parse"] = {"subtitles": "ok", "frames": len(frames), "audio_sample": "ok"}
+                        rec["understanding"] = {"status": "subtitle-derived only", "claims": len(rec.get("extracted_claims", []))}
+                        rec["missing_modalities"] += ["score notation in frames (not OCRed)", "speech-to-text (subtitles only, no ASR)"]
+                        if rec.get("coverage") == "TRANSCRIPT_ONLY":
+                            rec["coverage"] = "TRANSCRIPT_PLUS_FRAMES"
+                else:
+                    rec["missing_modalities"] += ["video frames (download failed)", "audio sample (download failed)"]
+                    rec["video_download_tail"] = (dl["stderr"] or dl["stdout"])[-300:]
         except Exception as e:
             rec["missing_modalities"] += [f"frames/audio extraction failed: {e}"[:160]]
     elif args.kind == "audio":
@@ -663,7 +767,7 @@ def cmd_ingest(args):
     else:
         rec["coverage"] = "UNREAD"; rec["missing_modalities"] = [f"unknown kind {args.kind}"]
     if text:
-        (out_dir / "extracted.txt").write_text(text, encoding="utf-8")
+        atomic_write_text(out_dir / "extracted.txt", text, base=BASE)
         claims = _extract_claim_sentences(text)
         rec["extracted_claim_ids"] = [f"{seed_id}-c{i+1}" for i in range(len(claims))]
         rec["extracted_claims"] = claims
@@ -676,8 +780,8 @@ def cmd_ingest(args):
 
 # ---------------------------------------------------------------- knowledge store
 def domain_paths(domain_id):
-    d = DOMAINS / domain_id
-    return d, d / "manifest.json", d / "knowledge.jsonl"
+    d = workspace_path(DOMAINS, identifier(domain_id, "domain id"))
+    return d, workspace_path(d, "manifest.json"), workspace_path(d, "knowledge.jsonl")
 
 def load_manifest(domain_id):
     _, mpath, _ = domain_paths(domain_id)
@@ -753,15 +857,18 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
         ok, reason = immunity.scoped_target_ok(None, domain_id, "domain-commit", unit.get("domain_id"))
         return {"ok": False, "error": "scope refused: " + reason}
     d, mpath, kpath = domain_paths(domain_id)
-    d.mkdir(parents=True, exist_ok=True)
-    with Lock(d / ".lock"):
+    # Preflight every managed leaf BEFORE the first write: a linked or
+    # non-regular manifest / knowledge file / lock is refused here, not
+    # written through. The domain dir itself is created by safe_lock.
+    for path in (mpath, kpath, d / ".lock", d / ".txn.json"):
+        check_write_target(path, base=BASE)
+    with domain_txn(d, base=BASE):
         man = load_manifest(domain_id)
         if expected_revision is not None and man["revision"] != expected_revision:
             return {"ok": False, "error": "revision conflict",
                     "expected": expected_revision, "actual": man["revision"]}
         unit = dict(unit)
         unit["domain_id"] = domain_id
-        unit["revision"] = man["revision"] + 1
         unit["updated_at"] = now_iso()
         unit.setdefault("created_at", now_iso())
         unit.setdefault("zone", "CANDIDATE")
@@ -779,18 +886,43 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
                 unit["lineage_flags"] = [f"reprint group {k}: {len(v)} records counted once"
                                          for k, v in reps.items()]
         # idempotency: same knowledge_id already committed -> return existing, no duplicate row
+        existing_text = ""
+        rows = []
         if kpath.exists():
-            for ln in kpath.read_text(encoding="utf-8").splitlines():
-                if ln.strip():
-                    old = json.loads(ln)
-                    if old.get("knowledge_id") == unit.get("knowledge_id"):
-                        return {"ok": True, "duplicate": True, "revision": old.get("revision"),
-                                "knowledge_id": unit.get("knowledge_id"), "zone": old.get("zone")}
-        append_jsonl(kpath, unit)
-        man["revision"] += 1
-        man["version"] = man["revision"]
+            existing_text = kpath.read_text(encoding="utf-8")
+            rows = [json.loads(ln) for ln in existing_text.splitlines() if ln.strip()]
+        old = next((r for r in rows if r.get("knowledge_id") == unit.get("knowledge_id")), None)
+        if old is not None:
+            # Legacy torn state: a row revision above the manifest
+            # revision means a previous write was interrupted after the
+            # row landed but before the manifest caught up. Reconcile the
+            # manifest up to the highest committed row revision (over ALL
+            # rows) so a consumed revision is never re-issued.
+            row_revs = [r.get("revision") for r in rows
+                        if isinstance(r.get("revision"), int)]
+            maxrow = max(row_revs) if row_revs else 0
+            if maxrow > (man.get("revision") or 0):
+                man["revision"] = maxrow
+                man["version"] = man["revision"]
+                man["updated_at"] = now_iso()
+                atomic_write_many(d, {"manifest.json": _manifest_json(man)},
+                                  base=BASE)
+            return {"ok": True, "duplicate": True, "revision": old.get("revision"),
+                    "knowledge_id": unit.get("knowledge_id"), "zone": old.get("zone")}
+        rev = domain_api.next_revision(man, rows)
+        unit["revision"] = rev
+        man["revision"] = rev
+        man["version"] = rev
         man["updated_at"] = now_iso()
-        h = atomic_write(mpath, man)
+        new_line = json.dumps(unit, ensure_ascii=False, sort_keys=True) + "\n"
+        knowledge_text = existing_text
+        if knowledge_text and not knowledge_text.endswith("\n"):
+            knowledge_text += "\n"
+        knowledge_text += new_line
+        manifest_json = _manifest_json(man)
+        atomic_write_many(d, {"knowledge.jsonl": knowledge_text,
+                              "manifest.json": manifest_json}, base=BASE)
+        h = sha256_text(manifest_json)
         # readback verify
         lines = kpath.read_text(encoding="utf-8").strip().splitlines()
         last = json.loads(lines[-1])
@@ -801,6 +933,19 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
 
 def cmd_commit(args):
     unit = load_json(args.unit)
+    # B-01: an externally submitted unit enters only as an unverified
+    # CANDIDATE — a privileged zone or validation status is refused
+    # outright, never silently kept. (The private trusted adapter path
+    # inside run_step is unchanged: adapters commit what they earned.)
+    if not isinstance(unit, dict) or unit.get("zone", "CANDIDATE") != "CANDIDATE":
+        print(json.dumps({"ok": False,
+                          "error": "commit refused: externally submitted units must be "
+                                   "plain objects with zone CANDIDATE (or no zone); privileged "
+                                   "status is earned by local evidence, not claimed on input"},
+                         ensure_ascii=False))
+        return 2
+    unit = dict(unit, epistemic_status="UNVERIFIED",
+                validation_status="NOT_TESTED", verification_kind="UNKNOWN")
     res = commit_knowledge(args.domain, unit, expected_revision=args.expected_revision)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 2
@@ -819,10 +964,25 @@ def cmd_knowledge(args):
     return 0
 
 # ---------------------------------------------------------------- learn loop
+_RUN_LEAVES = ("contract.json", "ledger.json", "checkpoint.json",
+               "lease.json", ".lock", "cancelled", "events.jsonl")
+
+
+def _holdout_file(domain_id, set_id):
+    """Managed-path-checked <HOLDOUT>/<domain>/<set>.json — a caller's
+    domain/set id can never resolve outside the sealed bank."""
+    return workspace_path(HOLDOUT, identifier(domain_id, "domain id"),
+                          identifier(set_id, "holdout set id") + ".json")
+
+
 def _run_dir(run_id):
-    d = RUNS / run_id
+    d = workspace_path(RUNS, identifier(run_id, "run id"))
     if not d.exists():
         raise SystemExit(f"run not found: {run_id}")
+    # The fixed run leaves are validated too (existing or not): a
+    # symlinked leaf inside a run dir is refused, never read through.
+    for name in _RUN_LEAVES:
+        workspace_path(d, name)
     return d
 
 def _load_run(run_id):
@@ -835,6 +995,37 @@ def _save_ledger(run_dir, ledger):
 def _save_checkpoint(run_dir, ckpt):
     ckpt["updated_at"] = now_iso()
     atomic_write(Path(run_dir) / "checkpoint.json", ckpt)
+
+def _read_regular_text_if_exists(path):
+    path = Path(path)
+    if not path.exists():
+        return ""
+    with _io._parent(path, base=BASE) as (fd, leaf):
+        return _io._read_regular(fd, leaf).decode("utf-8")
+
+def _save_run_txn(run_dir, *, ledger=None, ckpt=None, events=None, extra=None):
+    """Commit run-level multi-file state atomically via domain_txn's
+    journal (<run_dir>/.txn.json). Must be called inside
+    domain_txn(run_dir, base=BASE)."""
+    run_dir = Path(run_dir)
+    entries = {}
+    if ledger is not None:
+        entries["ledger.json"] = json.dumps(ledger, ensure_ascii=False, indent=2, sort_keys=True)
+    if ckpt is not None:
+        ckpt["updated_at"] = now_iso()
+        entries["checkpoint.json"] = json.dumps(ckpt, ensure_ascii=False, indent=2, sort_keys=True)
+    if events:
+        existing_ev = _read_regular_text_if_exists(run_dir / "events.jsonl")
+        new_lines = []
+        for ev_name, ev_kw in events:
+            rec = {"ts": now_iso(), "event": ev_name}
+            rec.update(ev_kw)
+            new_lines.append(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+        entries["events.jsonl"] = existing_ev + "".join(new_lines)
+    if extra:
+        entries.update(extra)
+    if entries:
+        atomic_write_many(run_dir, entries, base=BASE)
 
 def _budget_exhausted(ledger, ckpt):
     lim = ledger["limits"]
@@ -860,11 +1051,11 @@ def _record_counterexample(domain_id, knowledge_id, note):
     if not kpath.exists():
         return False, False
     d, _, _ = domain_paths(domain_id)
-    with Lock(d / ".lock"):
+    with domain_txn(d, base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         found, contested = immunity.record_counterexample(units, knowledge_id, note)
         if found:
-            kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
+            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
     return found, contested
 
 def _link_passed_test_to_base(domain_id, item, result):
@@ -888,7 +1079,9 @@ def _link_passed_test_to_base(domain_id, item, result):
     d, _, kpath = domain_paths(domain_id)
     if not kpath.exists():
         return {"linked": False, "reason": f"domain file missing for {domain_id}"}
-    with Lock(d / ".lock"):
+    for path in (d / "manifest.json", kpath, d / ".txn.json"):
+        check_write_target(path, base=BASE)
+    with domain_txn(d, base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         base = next((u for u in units if u.get("knowledge_id") == base_kid), None)
         if base is None:
@@ -919,15 +1112,14 @@ def _link_passed_test_to_base(domain_id, item, result):
                 base.setdefault("tests", []).append(nt)
                 existing_norm.append(_norm(nt))
                 copied += 1
-        tmp = kpath.with_suffix(kpath.suffix + ".tmp")
-        tmp.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n",
-                       encoding="utf-8")
-        os.replace(tmp, kpath)
         man = load_manifest(domain_id)
-        man["revision"] = man.get("revision", 0) + 1
-        man["version"] = man["revision"]
+        rev = domain_api.next_revision(man, units)
+        man["revision"] = rev
+        man["version"] = rev
         man["updated_at"] = now_iso()
-        atomic_write(d / "manifest.json", man)
+        atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(units),
+                              "manifest.json": _manifest_json(man)},
+                          base=BASE)
         return {"linked": True, "test_id": tid, "base_id": base_kid,
                 "tests_copied": copied, "revision": man["revision"]}
 
@@ -938,6 +1130,11 @@ def cmd_step(args):
     the linked knowledge unit CANDIDATE -> VALIDATED (test evidence recorded).
     A failed practice step records a negative result and queues remediation
     with a changed method (never a blind retry of the identical step)."""
+    run_dir = _run_dir(args.run)
+    with domain_txn(run_dir, base=BASE):
+        return _cmd_step_locked(args, run_dir)
+
+def _cmd_step_locked(args, run_dir):
     run_dir, contract, ledger, ckpt = _load_run(args.run)
     # crash recovery FIRST: before any queue-empty or terminated check, or a
     # mid-step crash would look like an empty queue and lose the item.
@@ -946,9 +1143,9 @@ def cmd_step(args):
     if ckpt.get("in_progress"):
         ip = ckpt.pop("in_progress")
         ckpt["queue"].append(ip["item"])
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "recovered", reason="in-progress step from interrupted run re-queued",
-                  step=ip.get("step"))
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("recovered", {"reason": "in-progress step from interrupted run re-queued",
+                                             "step": ip.get("step")})])
     # RC1-D: a PAUSED run (SEGMENT_END) resumes through the same path
     # as a resumable TERMINATED run. A direct step on a paused run is a
     # manual resume: it clears the pause and runs the next queued item.
@@ -962,10 +1159,10 @@ def cmd_step(args):
             ckpt["state"] = "ACTIVE"; ckpt["stop_reason"] = None
             ckpt.pop("segment_end", None)
             ckpt["resumed_after_queue_empty"] = ckpt.get("resumed_after_queue_empty", 0) + 1
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "resumed", reason=("segment resumed after SEGMENT_END pause"
-                                                  if _prev_reason == "SEGMENT_END"
-                                                  else "queue refilled after QUEUE_EMPTY"))
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("resumed", {"reason": ("segment resumed after SEGMENT_END pause"
+                                                          if _prev_reason == "SEGMENT_END"
+                                                          else "queue refilled after QUEUE_EMPTY")})])
         else:
             _label = "paused" if ckpt.get("state") == "PAUSED" else "terminated"
             print(json.dumps({"ok": False, "error": f"run {_label}: {ckpt.get('stop_reason')}"}, ensure_ascii=False))
@@ -980,8 +1177,7 @@ def cmd_step(args):
     exhausted = _budget_exhausted(ledger, ckpt)
     if exhausted:
         ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = exhausted
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "terminated", reason=exhausted)
+        _save_run_txn(run_dir, ckpt=ckpt, events=[("terminated", {"reason": exhausted})])
         print(json.dumps({"ok": False, "stop_reason": exhausted}, ensure_ascii=False))
         return 3
     if ledger["limits"] != {"wall_time_limit_s": contract.get("wall_time_limit_s"),
@@ -1016,10 +1212,10 @@ def cmd_step(args):
                                         "at": now_iso(), "executor_s": 0.0})
         ckpt["step_index"] += 1
         ledger["used"]["steps"] += 1
-        _save_ledger(run_dir, ledger)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "cost_gate_refused", kind=dropped.get("kind"),
-                  cost_class=_cost_class, reason=_gate_reason)
+        _save_run_txn(run_dir, ledger=ledger, ckpt=ckpt,
+                      events=[("cost_gate_refused", {"kind": dropped.get("kind"),
+                                                     "cost_class": _cost_class,
+                                                     "reason": _gate_reason})])
         print(json.dumps({"ok": True, "run": args.run, "step": ckpt["step_index"],
                           "item": dropped,
                           "result": {"outcome": "COST_GATE_REFUSED", "summary": _gate_reason},
@@ -1042,7 +1238,7 @@ def cmd_step(args):
                 if alive:
                     print(json.dumps({"ok": False, "error": "lease held by another live step", "lease": lease}, ensure_ascii=False))
                     return 2
-                lease_path.unlink()
+                safe_unlink(lease_path, base=BASE)
                 log_event(run_dir, "recovered", reason="stale lease from dead pid removed",
                           pid=lease.get("pid"))
         except Exception:
@@ -1054,7 +1250,7 @@ def cmd_step(args):
     import time as _time
     _step_t0 = _time.perf_counter()
     try:
-        with Lock(run_dir / ".lock"):
+        with domain_txn(run_dir, base=BASE):
             run_dir, contract, ledger, ckpt = _load_run(args.run)
             if ckpt.get("state") == "READY":
                 ckpt["state"] = "ACTIVE"; ckpt["started_at"] = now_iso()
@@ -1217,26 +1413,25 @@ def cmd_step(args):
             if ckpt.get("started_at"):
                 start = datetime.fromisoformat(ckpt["started_at"])
                 ledger["used"]["wall_s"] = round((datetime.now(UTC) - start).total_seconds(), 1)
-            _save_ledger(run_dir, ledger)
-            _save_checkpoint(run_dir, ckpt)
-            log_event(run_dir, "step", step=step_no, kind=item.get("kind"),
-                      outcome=result.get("outcome"), executor_s=exec_s,
-                      detail=str(result.get("summary", ""))[:300])
+            _save_run_txn(run_dir, ledger=ledger, ckpt=ckpt,
+                          events=[("step", {"step": step_no, "kind": item.get("kind"),
+                                            "outcome": result.get("outcome"), "executor_s": exec_s,
+                                            "detail": str(result.get("summary", ""))[:300]})])
     except Exception as e:
         # an error outside the adapter call (commit, checkpoint write) is a
         # run-level failure, not a step failure: record it and stop cleanly.
         try:
             _run_dir, _c, _l, _ck = _load_run(args.run)
             _ck["fatal_error"] = f"{type(e).__name__}: {e}"[:300]
-            _save_checkpoint(_run_dir, _ck)
-            log_event(_run_dir, "fatal", error=_ck["fatal_error"])
+            _save_run_txn(_run_dir, ckpt=_ck,
+                          events=[("fatal", {"error": _ck["fatal_error"]})])
         except Exception:
             pass
         print(json.dumps({"ok": False, "error": f"step fatal: {e}"[:300]}, ensure_ascii=False))
         return 4
     finally:
         try:
-            lease_path.unlink()
+            safe_unlink(lease_path, base=BASE)
         except FileNotFoundError:
             pass
     print(json.dumps({"ok": True, "run": args.run, "step": step_no,
@@ -1254,32 +1449,35 @@ def _item_signature(item):
     return sha256_text(json.dumps(keys, ensure_ascii=False, sort_keys=True))
 
 def cmd_enqueue(args):
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
+    run_dir = _run_dir(args.run)
     item = load_json(args.item)
     item.setdefault("priority", args.priority)
     item.setdefault("source", args.source)
     sig = _item_signature(item)
-    seen = {_item_signature(i) for i in ckpt.get("queue", [])}
-    # A failed step is not "done": its item may be re-queued after a fix
-    # (e.g. an adapter bug). Only successfully completed items block re-queue.
-    seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
-             if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
-    if sig in seen:
-        print(json.dumps({"ok": False, "error": "duplicate queue item (same kind/task/claim already queued or done)", "signature": sig[:12]}, ensure_ascii=False))
-        return 2
-    ckpt.setdefault("queue", []).append(item)
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "enqueue", kind=item.get("kind"), priority=item["priority"], source=item.get("source"))
-    print(json.dumps({"ok": True, "queue_len": len(ckpt["queue"]), "item": item}, ensure_ascii=False))
-    return 0
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        seen = {_item_signature(i) for i in ckpt.get("queue", [])}
+        # A failed step is not "done": its item may be re-queued after a fix
+        # (e.g. an adapter bug). Only successfully completed items block re-queue.
+        seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
+                 if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
+        if sig in seen:
+            print(json.dumps({"ok": False, "error": "duplicate queue item (same kind/task/claim already queued or done)", "signature": sig[:12]}, ensure_ascii=False))
+            return 2
+        ckpt.setdefault("queue", []).append(item)
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("enqueue", {"kind": item.get("kind"), "priority": item["priority"], "source": item.get("source")})])
+        print(json.dumps({"ok": True, "queue_len": len(ckpt["queue"]), "item": item}, ensure_ascii=False))
+        return 0
 
 def cmd_cancel(args):
     run_dir = _run_dir(args.run)
-    (run_dir / "cancelled").write_text(json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False))
-    _, _, _, ckpt = _load_run(args.run)
-    ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = "CANCELLED"
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "cancelled", reason=args.reason or "user cancel")
+    with domain_txn(run_dir, base=BASE):
+        _, _, _, ckpt = _load_run(args.run)
+        ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = "CANCELLED"
+        _save_run_txn(run_dir, ckpt=ckpt,
+                      events=[("cancelled", {"reason": args.reason or "user cancel"})],
+                      extra={"cancelled": json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False)})
     print(json.dumps({"ok": True, "run": args.run, "state": "TERMINATED",
                       "note": "no new steps will start; late results are quarantined, not published"}, ensure_ascii=False))
     return 0
@@ -1323,6 +1521,11 @@ def cmd_expand(args):
     run or its evidence seeds are in the contract's seed_ids; everything
     else goes to runs/<run-id>/backlog.md and NEVER silently enters the
     queue (the R3 leak: an unrelated old prereq study entered the run)."""
+    run_dir = _run_dir(args.run)
+    with domain_txn(run_dir, base=BASE):
+        return _cmd_expand_locked(args, run_dir)
+
+def _cmd_expand_locked(args, run_dir):
     run_dir, contract, ledger, ckpt = _load_run(args.run)
     domain = contract["domain_id"]
     generated, queued, deferred, skipped = [], [], [], []
@@ -1417,23 +1620,24 @@ def cmd_expand(args):
         for b in backlog:
             blines.append(f"- [{b['unit']}] {b['topic']} — {b['reason']}")
         blines.append("")
-        (run_dir / "backlog.md").write_text("\n".join(blines), encoding="utf-8")
+        extra = {"backlog.md": "\n".join(blines)}
+    else:
+        extra = None
     # RC1-D: expansion that queues work also resumes a PAUSED run
     # (same resumable-state rule as QUEUE_EMPTY / GOAL_UNCOVERED).
+    evs = []
     if queued and ckpt.get("state") in ("TERMINATED", "PAUSED"):
         ckpt["state"] = "ACTIVE"
         ckpt["stop_reason"] = None
         ckpt["resumed_by_expansion"] = ckpt.get("resumed_by_expansion", 0) + 1
-        log_event(run_dir, "resumed", reason="expansion queued new items")
-    _save_checkpoint(run_dir, ckpt)
+        evs.append(("resumed", {"reason": "expansion queued new items"}))
     if not generated:
         ckpt["low_yield_streak"] = ckpt.get("low_yield_streak", 0) + 1
-        _save_checkpoint(run_dir, ckpt)
     else:
         ckpt["low_yield_streak"] = 0
-        _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "expand", generated=len(generated), queued=len(queued),
-              deferred_budget=len(deferred), skipped_duplicate=len(skipped))
+    evs.append(("expand", {"generated": len(generated), "queued": len(queued),
+                           "deferred_budget": len(deferred), "skipped_duplicate": len(skipped)}))
+    _save_run_txn(run_dir, ckpt=ckpt, events=evs, extra=extra)
     print(json.dumps({"ok": True, "run": args.run, "generated": len(generated),
                       "queued": len(queued), "deferred_budget": len(deferred),
                       "skipped_duplicate": len(skipped),
@@ -1448,29 +1652,33 @@ def _apply_proposal(run_dir, contract, ledger, ckpt, tasks, round_no,
     """Enqueue validated proposal tasks (dedup by signature, like expand).
     Resumes a GOAL_UNCOVERED / QUEUE_EMPTY terminated run when work
     arrives. Returns {enqueued, rejected_duplicate, items}."""
-    enqueued, rejected = [], []
-    seen = {_item_signature(i) for i in ckpt.get("queue", [])}
-    seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
-             if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
-    for item in tasks:
-        item = dict(item)
-        item.setdefault("priority", 4)
-        sig = _item_signature(item)
-        if sig in seen:
-            rejected.append(item.get("knowledge_id") or item.get("topic") or str(sig)[:12])
-            continue
-        seen.add(sig)
-        ckpt.setdefault("queue", []).append(item)
-        enqueued.append(item)
-    # RC1-D: a proposal that enqueues work also resumes a PAUSED run.
-    if enqueued and ckpt.get("state") in ("TERMINATED", "PAUSED") and ckpt.get("stop_reason") in ("QUEUE_EMPTY", "GOAL_UNCOVERED", "SEGMENT_END"):
-        ckpt["state"] = "ACTIVE"
-        ckpt["stop_reason"] = None
-        ckpt["resumed_by_proposal"] = ckpt.get("resumed_by_proposal", 0) + 1
-        log_event(run_dir, "resumed", reason="model proposal queued new items")
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "proposal_applied", round=round_no, source=source,
-              enqueued=len(enqueued), rejected_duplicate=len(rejected))
+    run_dir = Path(run_dir)
+    with domain_txn(run_dir, base=BASE):
+        ckpt = load_json(run_dir / "checkpoint.json")
+        enqueued, rejected = [], []
+        seen = {_item_signature(i) for i in ckpt.get("queue", [])}
+        seen |= {_item_signature(s.get("item", {})) for s in ckpt.get("completed_steps", [])
+                 if s.get("result", {}).get("outcome") in ("PASS", "RECORDED")}
+        for item in tasks:
+            item = dict(item)
+            item.setdefault("priority", 4)
+            sig = _item_signature(item)
+            if sig in seen:
+                rejected.append(item.get("knowledge_id") or item.get("topic") or str(sig)[:12])
+                continue
+            seen.add(sig)
+            ckpt.setdefault("queue", []).append(item)
+            enqueued.append(item)
+        # RC1-D: a proposal that enqueues work also resumes a PAUSED run.
+        evs = []
+        if enqueued and ckpt.get("state") in ("TERMINATED", "PAUSED") and ckpt.get("stop_reason") in ("QUEUE_EMPTY", "GOAL_UNCOVERED", "SEGMENT_END"):
+            ckpt["state"] = "ACTIVE"
+            ckpt["stop_reason"] = None
+            ckpt["resumed_by_proposal"] = ckpt.get("resumed_by_proposal", 0) + 1
+            evs.append(("resumed", {"reason": "model proposal queued new items"}))
+        evs.append(("proposal_applied", {"round": round_no, "source": source,
+                                         "enqueued": len(enqueued), "rejected_duplicate": len(rejected)}))
+        _save_run_txn(run_dir, ckpt=ckpt, events=evs)
     return {"enqueued": len(enqueued), "rejected_duplicate": len(rejected),
             "items": enqueued}
 
@@ -1487,18 +1695,20 @@ def cmd_decision_request(args):
     """Write the per-round decision request the driving model answers
     (checkpoint summary, goal coverage, gaps, failures, conflicts,
     resources). No sealed/holdout content is ever included."""
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
-    round_no = args.round if args.round else _next_decision_round(run_dir)
-    domain_dir, _, _ = domain_paths(contract["domain_id"])
-    req = decision_api.build_decision_request(
-        run_dir, contract, ledger, ckpt, domain_dir, round_no)
-    out_dir = Path(run_dir) / "decision-requests"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"round-{round_no}.json"
-    atomic_write(out_path, req)
-    log_event(run_dir, "decision_request", round=round_no,
-              path=str(out_path),
-              uncovered_goals=(req["goal_coverage"] or {}).get("uncovered_count"))
+    run_dir = _run_dir(args.run)
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        round_no = args.round if args.round else _next_decision_round(run_dir)
+        domain_dir, _, _ = domain_paths(contract["domain_id"])
+        req = decision_api.build_decision_request(
+            run_dir, contract, ledger, ckpt, domain_dir, round_no)
+        out_dir = Path(run_dir) / "decision-requests"
+        safe_mkdir(out_dir, base=BASE)
+        out_path = out_dir / f"round-{round_no}.json"
+        atomic_write(out_path, req)
+        log_event(run_dir, "decision_request", round=round_no,
+                  path=str(out_path),
+                  uncovered_goals=(req["goal_coverage"] or {}).get("uncovered_count"))
     print(json.dumps({"ok": True, "run": args.run, "round": round_no,
                       "path": str(out_path), "request": req},
                      ensure_ascii=False, indent=2))
@@ -1556,7 +1766,7 @@ def cmd_compare(args):
     """Same holdout set, same code, same rubric, three packages:
     A native (no package), B ordinary research (CANDIDATE claims only),
     C AutoLearn (VALIDATED units only)."""
-    hpath = HOLDOUT / args.domain / f"{args.set_id}.json"
+    hpath = _holdout_file(args.domain, args.set_id)
     if not hpath.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {hpath}"}, ensure_ascii=False))
         return 2
@@ -1836,61 +2046,74 @@ def cmd_regress(args):
     evidence rebuilt from run checkpoints when possible. Units that no longer
     verify are demoted to CANDIDATE with a recorded reason."""
     domain = args.domain
-    _, _, kpath = domain_paths(domain)
+    d, mpath, kpath = domain_paths(domain)
+    for path in (mpath, kpath, d / ".txn.json"):
+        check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
     adapter = _load_adapter(domain)
-    units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    report_path = d / f"regress-{stamp}.json"
+    check_write_target(report_path, base=BASE)
     report = {"domain": domain, "regressed_at": now_iso(), "results": []}
-    changed = False
-    for u in units:
-        if u.get("zone") != "VALIDATED":
-            continue
-        entry = {"knowledge_id": u.get("knowledge_id"), "verdict": None, "problems": []}
-        if not u.get("tests"):
-            rebuilt, problems = _rebuild_tests_from_steps(domain, u)
-            if rebuilt:
-                u["tests"] = rebuilt
-                entry["rebuilt_tests"] = True
-                changed = True
-            else:
+    with domain_txn(d, base=BASE):
+        units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        changed = False
+        for u in units:
+            if u.get("zone") != "VALIDATED":
+                continue
+            entry = {"knowledge_id": u.get("knowledge_id"), "verdict": None, "problems": []}
+            if not u.get("tests"):
+                rebuilt, problems = _rebuild_tests_from_steps(domain, u)
+                if rebuilt:
+                    u["tests"] = rebuilt
+                    entry["rebuilt_tests"] = True
+                    changed = True
+                else:
+                    entry["problems"] = problems
+            if not entry.get("problems"):
+                ok, problems = adapter.verify_test_evidence(u) if hasattr(adapter, "verify_test_evidence") else (bool(u.get("tests")), ["adapter has no verifier"])
                 entry["problems"] = problems
-        if not entry.get("problems"):
-            ok, problems = adapter.verify_test_evidence(u) if hasattr(adapter, "verify_test_evidence") else (bool(u.get("tests")), ["adapter has no verifier"])
-            entry["problems"] = problems
-            if not ok:
+                if not ok:
+                    entry["verdict"] = "DEMOTED"
+                    u["zone"] = "CANDIDATE"
+                    u["demoted_at"] = now_iso()
+                    u["demotion_reason"] = "; ".join(problems)[:300]
+                    changed = True
+                else:
+                    entry["verdict"] = "KEPT"
+            else:
                 entry["verdict"] = "DEMOTED"
                 u["zone"] = "CANDIDATE"
                 u["demoted_at"] = now_iso()
-                u["demotion_reason"] = "; ".join(problems)[:300]
+                u["demotion_reason"] = "; ".join(entry["problems"])[:300]
                 changed = True
-            else:
-                entry["verdict"] = "KEPT"
+            report["results"].append(entry)
+        if changed:
+            manifest = load_json(mpath)
+            rev = domain_api.next_revision(manifest, units)
+            manifest["revision"] = rev
+            manifest["version"] = rev
+            manifest["updated_at"] = now_iso()
+            report["manifest_revision"] = manifest["revision"]
+            report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
+                                 "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
+                                 "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
+            atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(units),
+                                  "manifest.json": _manifest_json(manifest),
+                                  report_path.name: _manifest_json(report)},
+                              base=BASE)
         else:
-            entry["verdict"] = "DEMOTED"
-            u["zone"] = "CANDIDATE"
-            u["demoted_at"] = now_iso()
-            u["demotion_reason"] = "; ".join(entry["problems"])[:300]
-            changed = True
-        report["results"].append(entry)
-    if changed:
-        kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
-        manifest = load_json(DOMAINS / domain / "manifest.json")
-        manifest["revision"] = manifest.get("revision", 0) + 1
-        atomic_write(DOMAINS / domain / "manifest.json", manifest)
-        report["manifest_revision"] = manifest["revision"]
-    report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
-                         "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
-                         "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    atomic_write(DOMAINS / domain / f"regress-{stamp}.json", report)
+            report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
+                                 "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
+                                 "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
+            atomic_write(report_path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 def cmd_finalize(args):
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
-    reason = classify_stop(run_dir, contract, ledger, ckpt)
+    run_dir = _run_dir(args.run)
     # RC1-D: SEGMENT_END is a pause, not a terminal verdict. The run
     # reports PAUSED (resumable), never TERMINATED, and the event stream
     # records a pause, never a "finalized" event. A live run (ACTIVE)
@@ -1901,23 +2124,29 @@ def cmd_finalize(args):
     # R7: the segment_end marker is one-shot — finalize consumes it so a
     # later standalone finalize on the resumed run does not re-report
     # SEGMENT_END; the stop_reason in the checkpoint keeps the record.
-    if reason == "SEGMENT_END":
-        ckpt["state"] = "PAUSED"
-        ckpt["stop_reason"] = reason
-        ckpt.pop("segment_end", None)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "segment_paused", stop_reason=reason, resumable=True,
-                  note="segment allowance spent; re-invoke run-loop to resume under the same frozen contract")
-    elif reason == "ACTIVE":
-        # No verdict yet: leave state and stop_reason exactly as they are.
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "finalize_checked", stop_reason=reason)
-    else:
-        ckpt["state"] = "TERMINATED"
-        ckpt["stop_reason"] = reason
-        ckpt.pop("segment_end", None)
-        _save_checkpoint(run_dir, ckpt)
-        log_event(run_dir, "finalized", stop_reason=reason)
+    with domain_txn(Path(run_dir), base=BASE):
+        # The run state is read and classified UNDER the lock: the
+        # verdict must be computed on the same checkpoint/ledger the
+        # transaction then mutates, not on a pre-lock snapshot.
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        reason = classify_stop(run_dir, contract, ledger, ckpt)
+        if reason == "SEGMENT_END":
+            ckpt["state"] = "PAUSED"
+            ckpt["stop_reason"] = reason
+            ckpt.pop("segment_end", None)
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("segment_paused", {"stop_reason": reason, "resumable": True,
+                                                      "note": "segment allowance spent; re-invoke run-loop to resume under the same frozen contract"})])
+        elif reason == "ACTIVE":
+            # No verdict yet: leave state and stop_reason exactly as they are.
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("finalize_checked", {"stop_reason": reason})])
+        else:
+            ckpt["state"] = "TERMINATED"
+            ckpt["stop_reason"] = reason
+            ckpt.pop("segment_end", None)
+            _save_run_txn(run_dir, ckpt=ckpt,
+                          events=[("finalized", {"stop_reason": reason})])
     # RC1-D: when the run is still live (ACTIVE) but carries a recorded
     # pause reason (a SEGMENT_END pause whose one-shot marker was already
     # consumed by an earlier finalize), report the recorded reason — not
@@ -1958,36 +2187,16 @@ def cmd_promote(args):
     "single-authoritative-norm", see core/evidence.py). Without the opt-in
     the old rule applies unchanged."""
     domain = args.domain
-    _, _, kpath = domain_paths(domain)
+    d, mpath, kpath = domain_paths(domain)
+    # The .txn.json journal leaf is deliberately NOT preflighted here:
+    # refusal paths below must return their verdict even when the
+    # journal leaf is poisoned — the journal itself is verified by
+    # recover_txn / the managed-write layer when a transaction runs.
+    for path in (mpath, kpath):
+        check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
-    lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    target = None
-    for u in lines:
-        if u.get("knowledge_id") == args.knowledge_id:
-            target = u
-    if target is None:
-        print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
-        return 2
-    if target.get("zone") == "VALIDATED":
-        print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 0
-    if target.get("zone") == "QUARANTINED":
-        print(json.dumps({"ok": False, "error": "promotion refused: unit is QUARANTINED",
-                          "reason": target.get("quarantine_reason"),
-                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    if target.get("zone") == "REVOKED":
-        print(json.dumps({"ok": False, "error": "promotion refused: unit is REVOKED",
-                          "reason": target.get("revoke_reason"),
-                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    passed = _passed_step_index()
-    seeds = _seed_index()
-    validated = [u for u in lines if u.get("zone") == "VALIDATED"
-                 and u.get("knowledge_id") != args.knowledge_id]
-    _adapter = _load_adapter(domain)
     # R7-B: kind-tagged evidence verdicts for the single-authoritative-norm
     # path. The file is read, never trusted blindly: check_admission (via
     # core/evidence.py) validates the verdicts' shape and the unit's
@@ -2001,8 +2210,130 @@ def cmd_promote(args):
             print(json.dumps({"ok": False, "error": "promotion refused: --evidence-verdicts file unreadable",
                               "problems": [str(e)], "knowledge_id": args.knowledge_id}, ensure_ascii=False))
             return 2
+    adapter = _load_adapter(domain)
+    lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Pre-filter without the lock: only a refusal may be decided here —
+    # it writes nothing, claims nothing and may be decided on
+    # pre-recovery state. An admission pass, a conflict AND a duplicate
+    # MUST be decided under the lock: the rows evaluated here could have
+    # moved since this read, and a duplicate verdict only holds on the
+    # post-recovery state — a pending journal must roll forward before
+    # the duplicate is confirmed against the committed manifest.
+    decision = _promote_evaluate(domain, lines, args.knowledge_id,
+                                 adapter, evidence_verdicts)
+    if decision[0] == "refuse":
+        print(json.dumps(decision[1], ensure_ascii=False))
+        return 2
+    with domain_txn(d, base=BASE) as recovered:
+        # Re-read and re-evaluate under the lock: the admission verdict,
+        # the conflict set and the CAS revision are all decided on THIS
+        # content, and only this decision is acted on.
+        lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        decision = _promote_evaluate(domain, lines, args.knowledge_id,
+                                     adapter, evidence_verdicts)
+        if decision[0] == "duplicate":
+            out = dict(decision[1])
+            out["zone"] = "VALIDATED"
+            out["revision"] = load_json(mpath).get("revision")
+            out["recovered_journal"] = recovered
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if decision[0] == "refuse":
+            print(json.dumps(decision[1], ensure_ascii=False))
+            return 2
+        if decision[0] == "conflict":
+            _, problems, notes = decision
+            target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
+            if target is not None and target.get("zone") not in ("VALIDATED", "QUARANTINED", "REVOKED"):
+                target["zone"] = "QUARANTINED"
+                target["quarantined_at"] = now_iso()
+                target["quarantine_reason"] = "; ".join(problems)[:500]
+                atomic_write_text(kpath, _units_jsonl(lines), base=BASE)
+            print(json.dumps({"ok": False, "error": "promotion refused: conflict detected; unit QUARANTINED",
+                              "problems": problems, "notes": notes,
+                              "knowledge_id": args.knowledge_id, "zone": "QUARANTINED"}, ensure_ascii=False))
+            return 2
+        _, target, ctype, notes, passed = decision
+        manifest = load_json(mpath)
+        if args.expected_revision is not None and manifest.get("revision") != args.expected_revision:
+            print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
+                              "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
+            return 2
+        target["zone"] = "VALIDATED"
+        target["claim_type"] = ctype
+        target["promoted_at"] = now_iso()
+        # R8-B: a VALIDATED unit without verification_kind is flagged by
+        # audit, and promote is the only path that creates VALIDATED units
+        # without one (adapter practice commits stamp their own kind).
+        # Stamp the admitted claim type when the unit carries none; never
+        # overwrite one the unit or the adapter already set. "FACT" /
+        # "THEORY" are established verification_kind values (the generic
+        # adapter uses "FACT"); METHOD falls back to its claim type the
+        # same way. This changes no admission decision — it only records
+        # how the unit was verified.
+        target.setdefault("verification_kind", ctype)
+        if target.get("evidence_path") == "single-authoritative-norm":
+            target["promoted_by"] = ("R7-B single-authoritative-norm path "
+                                     "(evidence verdicts filed with the promote call)")
+            target["promotion_path"] = "single-authoritative-norm"
+            if evidence_verdicts is not None:
+                target["evidence_verdicts"] = evidence_verdicts
+        else:
+            target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
+        rev = domain_api.next_revision(manifest, lines)
+        manifest["revision"] = rev
+        manifest["version"] = rev
+        manifest["updated_at"] = now_iso()
+        atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(lines),
+                              "manifest.json": _manifest_json(manifest)},
+                          base=BASE)
+        print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
+                          "claim_type": ctype, "notes": notes,
+                          "revision": manifest["revision"], "evidence": passed.get(target["test_ids"][0].split(":", 1)[1]) if target.get("test_ids") else None}, ensure_ascii=False))
+        return 0
+
+
+def _promote_evaluate(domain, lines, knowledge_id, adapter, evidence_verdicts):
+    """One promote-admission decision over a given knowledge row set.
+    Returns a decision tuple:
+      ("duplicate", out)  — already VALIDATED; print out, rc 0
+      ("refuse", out)     — refusal; print out, rc 2, nothing written
+      ("conflict", problems, notes) — admission failed on a VALIDATED
+                            conflict; caller quarantines the in-lock row
+      ("ok", target, ctype, notes, passed) — admitted; caller mutates
+                            the very `target` object inside `lines` and
+                            writes the row set it came from.
+    The SAME helper runs pre-lock (as a filter) and in-lock (as the
+    decision that is acted on), so a promote can never be gated on a
+    stale snapshot."""
+    target = next((u for u in lines if u.get("knowledge_id") == knowledge_id), None)
+    if target is None:
+        return ("refuse", {"ok": False, "error": f"unit not found: {knowledge_id}"})
+    # Imported records are informational only: an imported unit can never
+    # be promoted directly. Validation must be re-earned locally with a
+    # fresh practice under this host's own adapter (RC1 hardening).
+    if "imported_from" in target:
+        return ("refuse", {"ok": False,
+                           "error": "promotion refused: imported units carry no trusted local "
+                                    "evidence; run a fresh practice step locally to build "
+                                    "independently validated evidence first",
+                           "knowledge_id": knowledge_id})
+    if target.get("zone") == "VALIDATED":
+        return ("duplicate", {"ok": True, "duplicate": True, "knowledge_id": knowledge_id})
+    if target.get("zone") == "QUARANTINED":
+        return ("refuse", {"ok": False, "error": "promotion refused: unit is QUARANTINED",
+                           "reason": target.get("quarantine_reason"),
+                           "knowledge_id": knowledge_id})
+    if target.get("zone") == "REVOKED":
+        return ("refuse", {"ok": False, "error": "promotion refused: unit is REVOKED",
+                           "reason": target.get("revoke_reason"),
+                           "knowledge_id": knowledge_id})
+    passed = _passed_step_index()
+    seeds = _seed_index()
+    validated = [u for u in lines if u.get("zone") == "VALIDATED"
+                 and u.get("knowledge_id") != knowledge_id]
     ok, problems, notes, ctype = immunity.check_admission(
-        target, validated, passed, _adapter, seeds, evidence_verdicts)
+        target, validated, passed, adapter, seeds, evidence_verdicts)
     # Bound tests may predate a table change: rebuild from the latest passed
     # step and re-check before refusing (R3 behaviour, kept).
     if not ok and any("needs bound tests" in p or "does not re-derive" in p for p in problems):
@@ -2010,53 +2341,14 @@ def cmd_promote(args):
         if rebuilt:
             target["tests"] = rebuilt
             ok, problems, notes, ctype = immunity.check_admission(
-                target, validated, passed, _adapter, seeds, evidence_verdicts)
+                target, validated, passed, adapter, seeds, evidence_verdicts)
     if not ok:
         if any("conflict with VALIDATED" in p for p in problems):
-            target["zone"] = "QUARANTINED"
-            target["quarantined_at"] = now_iso()
-            target["quarantine_reason"] = "; ".join(problems)[:500]
-            kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", encoding="utf-8")
-            print(json.dumps({"ok": False, "error": "promotion refused: conflict detected; unit QUARANTINED",
-                              "problems": problems, "notes": notes,
-                              "knowledge_id": args.knowledge_id, "zone": "QUARANTINED"}, ensure_ascii=False))
-            return 2
-        print(json.dumps({"ok": False, "error": "promotion refused", "problems": problems,
-                          "notes": notes, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    manifest = load_json(DOMAINS / domain / "manifest.json")
-    if args.expected_revision is not None and manifest.get("revision") != args.expected_revision:
-        print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
-                          "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
-        return 2
-    target["zone"] = "VALIDATED"
-    target["claim_type"] = ctype
-    target["promoted_at"] = now_iso()
-    # R8-B: a VALIDATED unit without verification_kind is flagged by
-    # audit, and promote is the only path that creates VALIDATED units
-    # without one (adapter practice commits stamp their own kind).
-    # Stamp the admitted claim type when the unit carries none; never
-    # overwrite one the unit or the adapter already set. "FACT" /
-    # "THEORY" are established verification_kind values (the generic
-    # adapter uses "FACT"); METHOD falls back to its claim type the
-    # same way. This changes no admission decision — it only records
-    # how the unit was verified.
-    target.setdefault("verification_kind", ctype)
-    if target.get("evidence_path") == "single-authoritative-norm":
-        target["promoted_by"] = ("R7-B single-authoritative-norm path "
-                                 "(evidence verdicts filed with the promote call)")
-        target["promotion_path"] = "single-authoritative-norm"
-        if evidence_verdicts is not None:
-            target["evidence_verdicts"] = evidence_verdicts
-    else:
-        target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
-    kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", encoding="utf-8")
-    manifest["revision"] = manifest.get("revision", 0) + 1
-    atomic_write(DOMAINS / domain / "manifest.json", manifest)
-    print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
-                      "claim_type": ctype, "notes": notes,
-                      "revision": manifest["revision"], "evidence": passed.get(target["test_ids"][0].split(":", 1)[1]) if target.get("test_ids") else None}, ensure_ascii=False))
-    return 0
+            return ("conflict", problems, notes)
+        return ("refuse", {"ok": False, "error": "promotion refused",
+                           "problems": problems, "notes": notes,
+                           "knowledge_id": knowledge_id})
+    return ("ok", target, ctype, notes, passed)
 
 def _load_domain_units(domain):
     _, _, kpath = domain_paths(domain)
@@ -2065,7 +2357,7 @@ def _load_domain_units(domain):
     return kpath, [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 def _write_domain_units(kpath, units):
-    kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
+    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
 
 def cmd_quarantine(args):
     """Move a unit into the QUARANTINED zone (isolation). A quarantined unit
@@ -2082,13 +2374,53 @@ def cmd_quarantine(args):
     if target.get("zone") == "REVOKED":
         print(json.dumps({"ok": False, "error": "cannot quarantine a REVOKED unit"}, ensure_ascii=False))
         return 2
-    target["zone"] = "QUARANTINED"
-    target["quarantined_at"] = now_iso()
-    target["quarantine_reason"] = args.reason or "manual quarantine"
-    _write_domain_units(kpath, units)
-    print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "QUARANTINED",
-                      "reason": target["quarantine_reason"]}, ensure_ascii=False))
-    return 0
+    d, _, _ = domain_paths(domain)
+    with domain_txn(d, base=BASE):
+        kpath, units = _load_domain_units(domain)
+        if kpath is None:
+            print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
+            return 2
+        target = next((u for u in units if u.get("knowledge_id") == args.knowledge_id), None)
+        if target is None:
+            print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
+            return 2
+        if target.get("zone") == "REVOKED":
+            print(json.dumps({"ok": False, "error": "cannot quarantine a REVOKED unit"}, ensure_ascii=False))
+            return 2
+        target["zone"] = "QUARANTINED"
+        target["quarantined_at"] = now_iso()
+        target["quarantine_reason"] = args.reason or "manual quarantine"
+        _write_domain_units(kpath, units)
+        print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "QUARANTINED",
+                          "reason": target["quarantine_reason"]}, ensure_ascii=False))
+        return 0
+
+def _revoke_report_state(ddir, kid):
+    """Read back the `revoke-<kid>-<stamp>.json` reports inside `ddir`
+    without mutating anything (used by the duplicate-revoke path). Leaf
+    names are validated against the same rule that generated them; a
+    linked / non-regular or unreadable report is never followed — it is
+    reported in the unreadable list instead. Returns
+    (pending_report_names, failed_report_names, unreadable_report_names),
+    all sorted."""
+    pat = re.compile("revoke-" + re.escape(kid) + r"-\d{8}T\d{6}\.json")
+    pending, failed, unreadable = [], [], []
+    for entry in sorted(Path(ddir).iterdir()):
+        if not pat.fullmatch(entry.name):
+            continue
+        try:
+            with _io._parent(entry, base=BASE) as (fd, leaf):
+                raw = _io._read_regular(fd, leaf)
+            doc = json.loads(raw.decode("utf-8"))
+            st = doc.get("status")
+            if st == "regress_pending":
+                pending.append(entry.name)
+            elif st == "regress_failed":
+                failed.append(entry.name)
+        except Exception:
+            unreadable.append(entry.name)
+    return pending, failed, unreadable
+
 
 def cmd_revoke(args):
     """Revoke a knowledge unit (R4 task 1.7): mark it REVOKED with a reason,
@@ -2098,7 +2430,17 @@ def cmd_revoke(args):
     report. The unit row is kept (marked, not deleted) so the withdrawal is
     auditable."""
     domain = args.domain
-    kid = args.knowledge_id
+    # The knowledge id is used both as a lookup key and inside the revoke
+    # report filename — validate it (namespaced ids allowed) and the
+    # generated report path BEFORE the first mutation below.
+    kid = identifier(args.knowledge_id, "knowledge id", namespaced=True)
+    ddir = workspace_path(DOMAINS, identifier(domain, "domain id"))
+    mpath = workspace_path(ddir, "manifest.json")
+    workspace_path(ddir, "knowledge.jsonl")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    report_path = workspace_path(ddir, f"revoke-{kid}-{stamp}.json")
+    for path in (report_path, mpath, ddir / "knowledge.jsonl", ddir / ".txn.json"):
+        check_write_target(path, base=BASE)
     kpath, units = _load_domain_units(domain)
     if kpath is None:
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
@@ -2107,29 +2449,6 @@ def cmd_revoke(args):
     if target is None:
         print(json.dumps({"ok": False, "error": f"unit not found: {kid}"}, ensure_ascii=False))
         return 2
-    if target.get("zone") == "REVOKED":
-        print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": kid, "zone": "REVOKED"}, ensure_ascii=False))
-        return 0
-    # dependents: tests referencing it, prerequisites naming it, evidence
-    # pointing at it, or a claim that embeds its id
-    dependents = []
-    for u in units:
-        if u.get("knowledge_id") == kid:
-            continue
-        refs = []
-        for t in (u.get("test_ids") or []):
-            if isinstance(t, str) and kid in t:
-                refs.append(f"test_id {t}")
-        for t in (u.get("tests") or []):
-            if t.get("knowledge_id") == kid:
-                refs.append("bound test knowledge_id")
-        if kid in (u.get("prerequisites") or []):
-            refs.append("prerequisite")
-        if kid in (u.get("evidence_ids") or []) or kid in (u.get("source_lineage") or []):
-            refs.append("evidence/source_lineage")
-        if refs:
-            dependents.append({"knowledge_id": u.get("knowledge_id"),
-                               "zone_before": u.get("zone"), "refs": refs})
     # packages that list the unit id
     packages = []
     pkg_dir = BASE / "packages"
@@ -2140,38 +2459,143 @@ def cmd_revoke(args):
                     packages.append(pf.name)
             except Exception:
                 pass
-    target["zone"] = "REVOKED"
-    target["revoked_at"] = now_iso()
-    target["revoke_reason"] = args.reason or "revoked"
-    demoted = []
-    for d in dependents:
-        u = next(x for x in units if x.get("knowledge_id") == d["knowledge_id"])
-        if u.get("zone") == "VALIDATED":
-            u["zone"] = "CANDIDATE"
-            u["demoted_at"] = now_iso()
-            u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
-            demoted.append(d["knowledge_id"])
-    _write_domain_units(kpath, units)
-    manifest = load_json(DOMAINS / domain / "manifest.json")
-    manifest["revision"] = manifest.get("revision", 0) + 1
-    atomic_write(DOMAINS / domain / "manifest.json", manifest)
-    # run regress for real and record its summary in the report
-    reg = subprocess.run(_child_argv("regress", "--domain", domain),
-                         capture_output=True, text=True, timeout=120)
+    with domain_txn(ddir, base=BASE) as recovered:
+        # Re-read under the lock: rows and zone state checked above may
+        # have moved since the pre-check.
+        kpath, units = _load_domain_units(domain)
+        if kpath is None:
+            print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
+            return 2
+        target = next((u for u in units if u.get("knowledge_id") == kid), None)
+        if target is None:
+            print(json.dumps({"ok": False, "error": f"unit not found: {kid}"}, ensure_ascii=False))
+            return 2
+        if target.get("zone") == "REVOKED":
+            # A duplicate revoke reports state only: it never re-runs
+            # regress and never rewrites a report — a crash-recovered
+            # transaction still shows its pending reports as pending.
+            pending, failed, unreadable = _revoke_report_state(ddir, kid)
+            if pending:
+                reg_state = "pending"
+            elif failed:
+                reg_state = "failed"
+            else:
+                reg_state = "none_pending"
+            print(json.dumps({"ok": True, "duplicate": True,
+                              "knowledge_id": kid, "zone": "REVOKED",
+                              "revision": load_json(mpath).get("revision"),
+                              "recovered_journal": recovered,
+                              "pending_reports": pending,
+                              "failed_reports": failed,
+                              "unreadable_reports": unreadable,
+                              "regress_status": reg_state},
+                             ensure_ascii=False))
+            return 0
+        dependents = []
+        for u in units:
+            if u.get("knowledge_id") == kid:
+                continue
+            refs = []
+            for t in (u.get("test_ids") or []):
+                if isinstance(t, str) and kid in t:
+                    refs.append(f"test_id {t}")
+            for t in (u.get("tests") or []):
+                if t.get("knowledge_id") == kid:
+                    refs.append("bound test knowledge_id")
+            if kid in (u.get("prerequisites") or []):
+                refs.append("prerequisite")
+            if kid in (u.get("evidence_ids") or []) or kid in (u.get("source_lineage") or []):
+                refs.append("evidence/source_lineage")
+            if refs:
+                dependents.append({"knowledge_id": u.get("knowledge_id"),
+                                   "zone_before": u.get("zone"), "refs": refs})
+        target["zone"] = "REVOKED"
+        target["revoked_at"] = now_iso()
+        target["revoke_reason"] = args.reason or "revoked"
+        demoted = []
+        for d in dependents:
+            u = next(x for x in units if x.get("knowledge_id") == d["knowledge_id"])
+            if u.get("zone") == "VALIDATED":
+                u["zone"] = "CANDIDATE"
+                u["demoted_at"] = now_iso()
+                u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
+                demoted.append(d["knowledge_id"])
+        manifest = load_json(mpath)
+        rev = domain_api.next_revision(manifest, units)
+        manifest["revision"] = rev
+        manifest["version"] = rev
+        manifest["updated_at"] = now_iso()
+        # The revoke lands atomically: rows, manifest and the report
+        # (with a pending regress summary — the regress child can only
+        # run AFTER this lock is released, it takes the same lock) are
+        # one transaction. A crash leaves a journal the next domain op
+        # rolls forward; the report then still carries
+        # "status": "regress_pending" so the missing regress summary is
+        # visible, never silently absent.
+        report = {"domain": domain, "knowledge_id": kid, "revoked_at": now_iso(),
+                  "reason": args.reason or "revoked",
+                  "dependents_found": dependents, "dependents_demoted": demoted,
+                  "packages_listing_unit": packages,
+                  "regress_summary_after_revoke": {"status": "pending"},
+                  "status": "regress_pending",
+                  "manifest_revision": manifest["revision"]}
+        atomic_write_many(ddir, {"knowledge.jsonl": _units_jsonl(units),
+                                 "manifest.json": _manifest_json(manifest),
+                                 report_path.name: _manifest_json(report)},
+                          base=BASE)
+    # run regress for real and record its summary in the report.
+    # Only a zero exit code AND a valid regress summary (int validated/kept/
+    # demoted, no error key) mark the report "complete" and return rc 0.
+    # Any refusal (e.g. first-run gate rc 2), non-zero exit, timeout, or
+    # malformed/error summary records status "regress_failed" and exits
+    # non-zero — never silently reporting complete.
+    reg_rc = None
+    reg_ok = False
     try:
-        reg_summary = json.loads(reg.stdout).get("summary")
-    except Exception:
-        reg_summary = {"error": (reg.stderr or reg.stdout)[-300:]}
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    report = {"domain": domain, "knowledge_id": kid, "revoked_at": now_iso(),
-              "reason": args.reason or "revoked",
-              "dependents_found": dependents, "dependents_demoted": demoted,
-              "packages_listing_unit": packages,
-              "regress_summary_after_revoke": reg_summary,
-              "manifest_revision": manifest["revision"]}
-    atomic_write(DOMAINS / domain / f"revoke-{kid}-{stamp}.json", report)
-    print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
-    return 0
+        reg = subprocess.run(_child_argv("regress", "--domain", domain),
+                             capture_output=True, text=True, timeout=120)
+        reg_rc = reg.returncode
+        try:
+            reg_doc = json.loads(reg.stdout)
+        except Exception:
+            reg_doc = None
+        summary = reg_doc.get("summary") if isinstance(reg_doc, dict) else None
+        summary_valid = (
+            isinstance(summary, dict)
+            and "error" not in summary
+            and all(isinstance(summary.get(k), int) and not isinstance(summary.get(k), bool)
+                    for k in ("validated", "kept", "demoted"))
+        )
+        if reg_rc == 0 and summary_valid:
+            reg_ok = True
+            reg_summary = summary
+        else:
+            if isinstance(reg_doc, dict) and reg_doc.get("error"):
+                err_detail = str(reg_doc.get("error"))[:300]
+            elif isinstance(summary, dict) and summary.get("error"):
+                err_detail = str(summary.get("error"))[:300]
+            else:
+                err_detail = ((reg.stderr or reg.stdout or "").strip()
+                              or f"regress exited with rc {reg_rc}")[-300:]
+            reg_summary = {"status": "failed", "returncode": reg_rc,
+                           "error": err_detail}
+    except Exception as e:
+        reg_summary = {"status": "failed", "returncode": reg_rc,
+                       "error": f"{type(e).__name__}: {e}"[:300]}
+    report["regress_returncode"] = reg_rc
+    report["regress_summary_after_revoke"] = reg_summary
+    if reg_ok:
+        report["status"] = "complete"
+        atomic_write(report_path, report)
+        print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
+        return 0
+    report["status"] = "regress_failed"
+    atomic_write(report_path, report)
+    print(json.dumps({"ok": False,
+                      "error": "revoke committed but post-revoke regress failed",
+                      "regress_returncode": reg_rc,
+                      "report": report}, ensure_ascii=False, indent=2))
+    return reg_rc if isinstance(reg_rc, int) and reg_rc != 0 else 1
 
 # ---------------------------------------------------------------- evaluation
 def cmd_eval(args):
@@ -2184,7 +2608,7 @@ def cmd_eval(args):
     no critical error. Without an independent examiner the grade is
     CANDIDATE, never a certified expert claim."""
     run_dir, contract, ledger, ckpt = _load_run(args.run)
-    hpath = HOLDOUT / contract["domain_id"] / f"{args.set_id}.json"
+    hpath = _holdout_file(contract["domain_id"], args.set_id)
     if not hpath.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {hpath}"}, ensure_ascii=False))
         return 2
@@ -2221,40 +2645,53 @@ def cmd_eval(args):
               "examiner": "SELF (same executor) — NOT independent evidence; use compare for A/B/C separation",
               "per_item": scores, "evaluated_at": now_iso()}
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    atomic_write(run_dir / f"eval-{args.set_id}-{stamp}.json", result)
-    log_event(run_dir, "eval", set=args.set_id, grade=grade, average=avg)
+    eval_leaf = f"eval-{args.set_id}-{stamp}.json"
+    with domain_txn(run_dir, base=BASE):
+        _save_run_txn(
+            run_dir,
+            events=[("eval", {"set": args.set_id, "grade": grade, "average": avg})],
+            extra={eval_leaf: json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)},
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 def cmd_publish(args):
-    _, mpath, _ = domain_paths(args.domain)
-    man = load_manifest(args.domain)
+    d, mpath, _ = domain_paths(args.domain)
     if args.status == "PUBLISHED" and not args.approved:
         print(json.dumps({"ok": False, "error": "PUBLISHED requires --approved (independent examiner or explicit user approval)"}, ensure_ascii=False))
         return 2
-    man["status"] = args.status
-    man["updated_at"] = now_iso()
-    atomic_write(mpath, man)
-    print(json.dumps({"ok": True, "domain": args.domain, "status": args.status,
-                      "revision": man["revision"]}, ensure_ascii=False))
-    return 0
+    with domain_txn(d, base=BASE):
+        man = load_manifest(args.domain)
+        man["status"] = args.status
+        man["updated_at"] = now_iso()
+        atomic_write(mpath, man)
+        print(json.dumps({"ok": True, "domain": args.domain, "status": args.status,
+                          "revision": man["revision"]}, ensure_ascii=False))
+        return 0
 
 def cmd_apply(args):
     """Router: apply a published/candidate domain package to a fresh task.
     Reads minimal relevant VALIDATED units only; CANDIDATE units are shown
     as candidates, never as verified fact. No matching unit -> native assist
     with an explicit boundary note."""
-    _, _, kpath = domain_paths(args.domain)
+    d, _, kpath = domain_paths(args.domain)
     units = []
-    if kpath.exists():
-        for ln in kpath.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                u = json.loads(ln)
-                if u.get("zone") == "VALIDATED":
-                    hay = (u.get("claim", "") + " " + " ".join(u.get("prerequisites", []))).lower()
-                    if any(t.lower() in hay for t in args.terms):
-                        units.append(u)
-    man = load_manifest(args.domain)
+    man = {"domain_id": args.domain, "status": "CANDIDATE", "revision": 0}
+    if d.exists():
+        # Read under the domain lock so a pending .txn.json journal is
+        # rolled forward first and the matched set + manifest revision
+        # are one consistent snapshot (the lock also creates no files
+        # beyond .lock inside an already-existing domain dir).
+        with domain_txn(d, base=BASE):
+            if kpath.exists():
+                for ln in kpath.read_text(encoding="utf-8").splitlines():
+                    if ln.strip():
+                        u = json.loads(ln)
+                        if u.get("zone") == "VALIDATED":
+                            hay = (u.get("claim", "") + " " + " ".join(u.get("prerequisites", []))).lower()
+                            if any(t.lower() in hay for t in args.terms):
+                                units.append(u)
+            man = load_manifest(args.domain)
     print(json.dumps({"domain": args.domain, "package_status": man["status"],
                       "revision": man["revision"], "matched_validated": units,
                       "note": "no match" if not units else "apply with cited evidence and stated uncertainty; candidate-zone knowledge was not used",
@@ -2270,7 +2707,7 @@ def cmd_grade_live(args):
     old CLI working) and the adapter comes from the registry; the core no
     longer hard-codes the domain or its module."""
     domain = getattr(args, "domain", None) or "jrpg-orchestration"
-    holdout = HOLDOUT / domain / f"{args.set_id}.json"
+    holdout = _holdout_file(domain, args.set_id)
     if not holdout.exists():
         print(json.dumps({"ok": False, "error": f"holdout set not found: {args.set_id}"}, ensure_ascii=False))
         return 2
@@ -2340,30 +2777,37 @@ def _integrity_check(run_dir, frozen_fp, frozen_contract, frozen_ledger, rnd):
     legitimately every step, so a whole-file compare would false-fire on
     every round and a whole-file restore would rewind real progress; only
     the limits are restored, used counters are kept."""
+    run_dir = Path(run_dir)
     refusals = 0
-    _cur_c = (run_dir / "contract.json").read_bytes()
-    if sha256_text(_cur_c.decode("utf-8", "replace")) != frozen_fp["contract"]:
-        refusals += 1
-        (run_dir / "contract.json").write_bytes(frozen_contract)
-        log_event(run_dir, "contract_tamper_refused",
-                  file="contract.json", round=rnd,
-                  detail="mid-run change to the frozen contract refused; original restored, loop continues under the original contract")
-    try:
-        _cur_led = json.loads((run_dir / "ledger.json").read_text(encoding="utf-8"))
-        _cur_limits_fp = sha256_text(json.dumps(_cur_led.get("limits", {}),
-                                                ensure_ascii=False, sort_keys=True))
-    except Exception:
-        _cur_led, _cur_limits_fp = None, None
-    if _cur_limits_fp != frozen_fp["ledger_limits"]:
-        refusals += 1
-        if _cur_led is not None:
-            _cur_led["limits"] = json.loads(frozen_ledger.decode("utf-8"))["limits"]
-            atomic_write(run_dir / "ledger.json", _cur_led)
-        else:
-            (run_dir / "ledger.json").write_bytes(frozen_ledger)
-        log_event(run_dir, "contract_tamper_refused",
-                  file="ledger.json", round=rnd,
-                  detail="mid-run change to the frozen ledger limits refused; original limits restored (used counters kept), loop continues under the original contract")
+    restored_ledger = None
+    extra = {}
+    evs = []
+    with domain_txn(run_dir, base=BASE):
+        _cur_c = (run_dir / "contract.json").read_bytes()
+        if sha256_text(_cur_c.decode("utf-8", "replace")) != frozen_fp["contract"]:
+            refusals += 1
+            extra["contract.json"] = frozen_contract.decode("utf-8")
+            evs.append(("contract_tamper_refused", {
+                "file": "contract.json", "round": rnd,
+                "detail": "mid-run change to the frozen contract refused; original restored, loop continues under the original contract"}))
+        try:
+            _cur_led = json.loads((run_dir / "ledger.json").read_text(encoding="utf-8"))
+            _cur_limits_fp = sha256_text(json.dumps(_cur_led.get("limits", {}),
+                                                    ensure_ascii=False, sort_keys=True))
+        except Exception:
+            _cur_led, _cur_limits_fp = None, None
+        if _cur_limits_fp != frozen_fp["ledger_limits"]:
+            refusals += 1
+            if _cur_led is not None:
+                _cur_led["limits"] = json.loads(frozen_ledger.decode("utf-8"))["limits"]
+                restored_ledger = _cur_led
+            else:
+                extra["ledger.json"] = frozen_ledger.decode("utf-8")
+            evs.append(("contract_tamper_refused", {
+                "file": "ledger.json", "round": rnd,
+                "detail": "mid-run change to the frozen ledger limits refused; original limits restored (used counters kept), loop continues under the original contract"}))
+        if refusals:
+            _save_run_txn(run_dir, ledger=restored_ledger, events=evs, extra=extra or None)
     return refusals
 
 def _child_argv(*cmd):
@@ -2422,53 +2866,63 @@ def cmd_run_loop(args):
     if args.segment_steps is not None and args.segment_steps <= 0:
         print(json.dumps({"ok": False, "error": "--segment-steps must be a positive step count"}, ensure_ascii=False))
         return 2
-    # freeze the contract + ledger limits: the loop runs under these, nothing
-    # else. The contract is static (whole-file fingerprint). The ledger is a
-    # LIVE counter: only its LIMITS are frozen — legitimate step progress in
-    # `used` must never be rewound by a restore.
-    frozen_contract = (run_dir / "contract.json").read_bytes()
-    frozen_ledger = (run_dir / "ledger.json").read_bytes()
-    (run_dir / "frozen-contract.json").write_bytes(frozen_contract)
-    (run_dir / "frozen-ledger.json").write_bytes(frozen_ledger)
-    frozen_fp = {"contract": sha256_text(frozen_contract.decode("utf-8")),
-                 "ledger_limits": sha256_text(json.dumps(
-                     json.loads(frozen_ledger.decode("utf-8"))["limits"],
-                     ensure_ascii=False, sort_keys=True))}
-    ckpt["contract_fingerprint"] = frozen_fp
-    ckpt["executor_version"] = EXECUTOR_VERSION
-    ckpt["model_label"] = args.model_label
     # R5 (task 2): stamp the measured host capabilities on the run. The
     # report and the round records carry host_mode / degraded so a reader
     # sees the mode this run actually ran under — never an assumption.
-    _host = hostcap_api.snapshot()
-    ckpt["host_mode"] = _host["host_mode"]
-    ckpt["host_degraded"] = _host["degraded"]
-    ckpt["hostcap_probed_at"] = _host["probed_at"]
+    # The snapshot is live only when the contract actually authorizes
+    # public-web research; a local-only run must not cause egress here.
+    _host = hostcap_api.snapshot(
+        live=("web-search" in (contract.get("tool_allowlist") or [])
+              and contract.get("data_scope") == "PUBLIC_ONLY"))
     # R7 segmented resume: a SEGMENT_END run continues as the next segment
     # of the SAME run under the SAME frozen contract — budgets stay
     # cumulative (steps used, and wall time from the original started_at).
     # Only the segment counter moves; nothing is re-authorized.
     _resumed_segment = None
-    if ckpt.get("stop_reason") == "SEGMENT_END":
-        ckpt["segment"] = ckpt.get("segment", 1) + 1
-        _resumed_segment = ckpt["segment"]
-        ckpt.pop("segment_end", None)
-        ckpt["stop_reason"] = None
-        ckpt["state"] = "ACTIVE"
     strategy_notes = list(args.strategy_note or [])
-    if strategy_notes:
-        ckpt.setdefault("strategy_changes", []).extend(
-            [{"at": now_iso(), "note": n} for n in strategy_notes])
-    _save_checkpoint(run_dir, ckpt)
-    log_event(run_dir, "loop_start", executor_version=EXECUTOR_VERSION,
-              model_label=args.model_label, strategy_notes=strategy_notes,
-              segment=ckpt.get("segment", 1),
-              resumed_segment=_resumed_segment,
-              segment_steps=args.segment_steps,
-              weight_change="none - no fine-tuning in this system; weights constant")
-    if _resumed_segment is not None:
-        log_event(run_dir, "segment_resumed", segment=_resumed_segment,
-                  reason="run-loop re-invoked on a SEGMENT_END run; same frozen contract, cumulative budgets")
+    with domain_txn(run_dir, base=BASE):
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        # freeze the contract + ledger limits: the loop runs under these, nothing
+        # else. The contract is static (whole-file fingerprint). The ledger is a
+        # LIVE counter: only its LIMITS are frozen — legitimate step progress in
+        # `used` must never be rewound by a restore.
+        frozen_contract = (run_dir / "contract.json").read_bytes()
+        frozen_ledger = (run_dir / "ledger.json").read_bytes()
+        frozen_fp = {"contract": sha256_text(frozen_contract.decode("utf-8")),
+                     "ledger_limits": sha256_text(json.dumps(
+                         json.loads(frozen_ledger.decode("utf-8"))["limits"],
+                         ensure_ascii=False, sort_keys=True))}
+        ckpt["contract_fingerprint"] = frozen_fp
+        ckpt["executor_version"] = EXECUTOR_VERSION
+        ckpt["model_label"] = args.model_label
+        ckpt["host_mode"] = _host["host_mode"]
+        ckpt["host_degraded"] = _host["degraded"]
+        ckpt["hostcap_probed_at"] = _host["probed_at"]
+        if ckpt.get("stop_reason") == "SEGMENT_END":
+            ckpt["segment"] = ckpt.get("segment", 1) + 1
+            _resumed_segment = ckpt["segment"]
+            ckpt.pop("segment_end", None)
+            ckpt["stop_reason"] = None
+            ckpt["state"] = "ACTIVE"
+        if strategy_notes:
+            ckpt.setdefault("strategy_changes", []).extend(
+                [{"at": now_iso(), "note": n} for n in strategy_notes])
+        _start_evs = [("loop_start", {"executor_version": EXECUTOR_VERSION,
+                                      "model_label": args.model_label, "strategy_notes": strategy_notes,
+                                      "segment": ckpt.get("segment", 1),
+                                      "resumed_segment": _resumed_segment,
+                                      "segment_steps": args.segment_steps,
+                                      "weight_change": "none - no fine-tuning in this system; weights constant"})]
+        if _resumed_segment is not None:
+            _start_evs.append(("segment_resumed", {"segment": _resumed_segment,
+                                                   "reason": "run-loop re-invoked on a SEGMENT_END run; same frozen contract, cumulative budgets"}))
+        _save_run_txn(
+            run_dir, ckpt=ckpt, events=_start_evs,
+            extra={
+                "frozen-contract.json": frozen_contract.decode("utf-8"),
+                "frozen-ledger.json": frozen_ledger.decode("utf-8"),
+            },
+        )
     tamper_refusals = 0
     wall = contract.get("wall_time_limit_s")
     start = _time.time()
@@ -2497,17 +2951,18 @@ def cmd_run_loop(args):
         under the frozen contract. A run whose goals are met (or whose
         budget is spent) keeps its real terminal reason instead."""
         nonlocal segment_closed
-        _rd, _c, _l, _ck = _load_run(args.run)
-        if classify_stop(_rd, _c, _l, _ck) != "ACTIVE":
-            return False
-        _ck["segment_end"] = True
-        _ck.setdefault("segment_history", []).append(
-            {"segment": _ck.get("segment", 1), "ended_at": now_iso(),
-             "steps_used": _l["used"]["steps"], "stop_reason": "SEGMENT_END"})
-        _save_checkpoint(_rd, _ck)
-        log_event(run_dir, "segment_end", segment=_ck.get("segment", 1),
-                  round=rnd, steps_used=_l["used"]["steps"],
-                  reason="per-invocation step allowance spent; run paused, resumable by re-invoking run-loop")
+        with domain_txn(run_dir, base=BASE):
+            _rd, _c, _l, _ck = _load_run(args.run)
+            if classify_stop(_rd, _c, _l, _ck) != "ACTIVE":
+                return False
+            _ck["segment_end"] = True
+            _ck.setdefault("segment_history", []).append(
+                {"segment": _ck.get("segment", 1), "ended_at": now_iso(),
+                 "steps_used": _l["used"]["steps"], "stop_reason": "SEGMENT_END"})
+            _save_run_txn(_rd, ckpt=_ck,
+                          events=[("segment_end", {"segment": _ck.get("segment", 1),
+                                                   "round": rnd, "steps_used": _l["used"]["steps"],
+                                                   "reason": "per-invocation step allowance spent; run paused, resumable by re-invoking run-loop"})])
         segment_closed = True
         return True
 
@@ -2517,10 +2972,11 @@ def cmd_run_loop(args):
         tamper_refusals += _integrity_check(run_dir, frozen_fp, frozen_contract,
                                             frozen_ledger, rnd)
         if deadline and _time.time() > deadline - margin:
-            _rd, _c, _l, _ck = _load_run(args.run)
-            _ck["wall_exhausted"] = True
-            _save_checkpoint(_rd, _ck)
-            log_event(run_dir, "loop_stop", reason="wall budget nearly exhausted", round=rnd)
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                _ck["wall_exhausted"] = True
+                _save_run_txn(_rd, ckpt=_ck,
+                              events=[("loop_stop", {"reason": "wall budget nearly exhausted", "round": rnd})])
             break
         if ledger["limits"].get("max_steps") is not None and ledger["used"]["steps"] >= ledger["limits"]["max_steps"]:
             log_event(run_dir, "loop_stop", reason="step budget exhausted", round=rnd)
@@ -2547,9 +3003,10 @@ def cmd_run_loop(args):
             if not ckpt.get("queue"):
                 break
             if deadline and _time.time() > deadline - margin:
-                _rd, _c, _l, _ck = _load_run(args.run)
-                _ck["wall_exhausted"] = True
-                _save_checkpoint(_rd, _ck)
+                with domain_txn(run_dir, base=BASE):
+                    _rd, _c, _l, _ck = _load_run(args.run)
+                    _ck["wall_exhausted"] = True
+                    _save_checkpoint(_rd, _ck)
                 break
             if ledger["limits"].get("max_steps") is not None and ledger["used"]["steps"] >= ledger["limits"]["max_steps"]:
                 break
@@ -2597,10 +3054,11 @@ def cmd_run_loop(args):
         # mid-segment and classify_stop would report LOW_YIELD instead of
         # letting the segment close as SEGMENT_END.
         if steps_this_round > 0:
-            _rd, _c, _l, _ck = _load_run(args.run)
-            if _ck.get("low_yield_streak"):
-                _ck["low_yield_streak"] = 0
-                _save_checkpoint(_rd, _ck)
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                if _ck.get("low_yield_streak"):
+                    _ck["low_yield_streak"] = 0
+                    _save_checkpoint(_rd, _ck)
         new_steps = _ck.get("completed_steps", [])[_completed_before:]
         passes = [s for s in new_steps if s.get("result", {}).get("outcome") == "PASS"]
         failures = [{"step": s.get("step"), "kind": s.get("item", {}).get("kind"),
@@ -2626,11 +3084,14 @@ def cmd_run_loop(args):
                      "strategy_change": strategy_notes or "none",
                      "weight_change": "none - no fine-tuning in this system; weights constant",
                      "integrity": {"tamper_refusals_so_far": tamper_refusals}}
-        append_jsonl(run_dir / "rounds.jsonl", round_rec)
         rounds.append({"round": rnd, "expand_generated": exd.get("generated", -1),
                        "steps": steps_this_round,
                        "wall_elapsed_s": round(_time.time() - start, 1)})
-        log_event(run_dir, "loop_round", **rounds[-1])
+        with domain_txn(run_dir, base=BASE):
+            _existing_rounds = _read_regular_text_if_exists(run_dir / "rounds.jsonl")
+            _round_line = json.dumps(round_rec, ensure_ascii=False, sort_keys=True) + "\n"
+            _save_run_txn(run_dir, events=[("loop_round", dict(rounds[-1]))],
+                          extra={"rounds.jsonl": _existing_rounds + _round_line})
         # RC1-D: the child-failure guard tripped — do not start another
         # round (no proposal wait, no further spawns); the post-loop
         # block records TOOL_BLOCKED.
@@ -2652,13 +3113,15 @@ def cmd_run_loop(args):
                 log_event(run_dir, "loop_stop",
                           reason="max model-proposal rounds reached", round=rnd)
                 break
-            _req = decision_api.build_decision_request(
-                _rd, _c, _l, _ck, domain_paths(_c["domain_id"])[0], rnd)
-            _req_dir = Path(_rd) / "decision-requests"
-            _req_dir.mkdir(parents=True, exist_ok=True)
-            atomic_write(_req_dir / f"round-{rnd}.json", _req)
-            log_event(run_dir, "decision_request", round=rnd,
-                      path=str(_req_dir / f"round-{rnd}.json"))
+            with domain_txn(run_dir, base=BASE):
+                _rd, _c, _l, _ck = _load_run(args.run)
+                _req = decision_api.build_decision_request(
+                    _rd, _c, _l, _ck, domain_paths(_c["domain_id"])[0], rnd)
+                _req_dir = Path(_rd) / "decision-requests"
+                safe_mkdir(_req_dir, base=BASE)
+                atomic_write(_req_dir / f"round-{rnd}.json", _req)
+                log_event(run_dir, "decision_request", round=rnd,
+                          path=str(_req_dir / f"round-{rnd}.json"))
             _pdir = Path(args.proposal_dir) if args.proposal_dir else (Path(_rd) / "proposals")
             _pfile = _pdir / f"round-{rnd}.json"
             _deadline = _time.time() + max(0, args.proposal_timeout_s)
@@ -2707,9 +3170,10 @@ def cmd_run_loop(args):
                 # too — reset the low-yield streak (see the steps reset
                 # above); a model-driven loop that keeps receiving work
                 # must not be stopped as LOW_YIELD.
-                _rd3, _c3, _l3, _ck3 = _load_run(args.run)
-                _ck3["low_yield_streak"] = 0
-                _save_checkpoint(_rd3, _ck3)
+                with domain_txn(run_dir, base=BASE):
+                    _rd3, _c3, _l3, _ck3 = _load_run(args.run)
+                    _ck3["low_yield_streak"] = 0
+                    _save_checkpoint(_rd3, _ck3)
                 continue
             # No proposal in time: rule-expand fallback, recorded.
             _ex2 = _sp.run(_child_argv("expand", "--run", args.run),
@@ -2750,16 +3214,16 @@ def cmd_run_loop(args):
     # reports FAILED instead. Either way the exit is an explicit
     # failure state, never a silent spin.
     if child_failure_abort is not None:
-        _rd, _c, _l, _ck = _load_run(args.run)
-        _ck["tool_failures_consecutive"] = max(_ck.get("tool_failures_consecutive", 0), 3)
-        _ck["state"] = "TERMINATED"
-        _ck["stop_reason"] = "TOOL_BLOCKED"
-        _ck["child_failure_abort"] = child_failure_abort
-        _save_checkpoint(_rd, _ck)
-        log_event(run_dir, "loop_stop",
-                  reason="repeated step subprocess failures",
-                  consecutive_failures=child_failure_abort["consecutive_failures"],
-                  last_returncode=child_failure_abort["last_returncode"])
+        with domain_txn(run_dir, base=BASE):
+            _rd, _c, _l, _ck = _load_run(args.run)
+            _ck["tool_failures_consecutive"] = max(_ck.get("tool_failures_consecutive", 0), 3)
+            _ck["state"] = "TERMINATED"
+            _ck["stop_reason"] = "TOOL_BLOCKED"
+            _ck["child_failure_abort"] = child_failure_abort
+            _save_run_txn(_rd, ckpt=_ck,
+                          events=[("loop_stop", {"reason": "repeated step subprocess failures",
+                                                 "consecutive_failures": child_failure_abort["consecutive_failures"],
+                                                 "last_returncode": child_failure_abort["last_returncode"]})])
     fin = _sp.run(_child_argv("finalize", "--run", args.run),
                   capture_output=True, text=True, timeout=60)
     try:
@@ -2825,45 +3289,34 @@ def cmd_retest_pack(args):
     (A) package_integrity — did the PACKAGE survive the move, measured
         deterministically from the stored package (tag re-measurement,
         not fresh answers):
-          (1) blind-bank sanity: grade_blind perfect (100.0) / wrong (0.0).
-              When the blind bank cannot run in this workspace (no blind/
-              answers), it is reported as skipped with a reason and
-              excluded from `preserved` -- a missing bank is not evidence
-              the package is damaged (RC1 V-fix).
-          (2) unit preservation: target unit + VALIDATED counts equal the
-              package's counts;
-          (3) test re-derivation: every VALIDATED unit's bound tests in the
-              target are re-derived with the SOURCE domain's adapter tables
-              (the target's own fallback adapter cannot judge another
-              domain's test shapes, so the source adapter is the correct
-              verifier).
-        The grading here is deterministic (derived from the standard
-        tables, the package and the adapter tables), so a 0.0 delta is a
-        MEASURED result: the package's stored capability is unchanged by
-        the label change — the package stores verified facts, not model
-        weights.
+          (1) blind-bank sanity: grade_blind perfect (100.0) / wrong (0.0)
+              — a public grader smoke check ONLY, never a capability
+              claim. When the blind bank cannot run in this workspace it
+              is reported as skipped (RC1 V-fix).
+          (2) import coverage: the package's knowledge ids landed in the
+              target without conflicts (from the import report — the
+              same parse that was verified, never a second open).
+          (3) packaged tests are NEVER re-derived or executed on import:
+              a pack is untrusted input, so test re-derivation is
+              reported as skipped_untrusted_package_tests.
     (B) fresh_model_capability — did the NEW MODEL answer the bank well,
         measured ONLY from fresh answers the new model actually produced
         (grade-live over --set-id with --fresh-answers; --baseline-answers
         gives the old model's fresh answers for the delta). Without
         --fresh-answers the section reports status "not_measured" and no
-        fresh delta is claimed.
-    The old top-level fields (blind_bank, unit_preservation,
-    test_rederivation, audit_summary, score_delta_model_change) are kept
-    verbatim for the R5 kpack verification; score_delta_model_change is
-    the TAG re-measurement delta (section A), not a fresh-model delta."""
+        fresh delta is claimed. No deterministic capability field is
+        asserted: score_delta_model_change is null — a tag change cannot
+        be measured without fresh answers."""
     import subprocess as _sp
-    verdict = kpack_api.verify_pack(args.pack)
-    if not verdict.get("ok"):
-        print(json.dumps({"ok": False, "error": verdict.get("error")}, ensure_ascii=False))
-        return 2
     try:
         imp = kpack_api.import_pack(args.pack, args.domain)
     except kpack_api.PackError as e:
         print(json.dumps({"ok": False, "error": str(e)[:500]}, ensure_ascii=False))
         return 2
-    manifest = verdict["manifest"]
-    src_domain = manifest.get("domain_id")
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"import failed: {e}"[:300]}, ensure_ascii=False))
+        return 2
+    src_domain = imp.get("source_domain")
     def _run(cmd):
         r = _sp.run(cmd, capture_output=True, text=True, timeout=180)
         try:
@@ -2890,47 +3343,44 @@ def cmd_retest_pack(args):
     if not blind_available:
         blind_reason = ("blind-bank grading unavailable in this workspace "
                         "(no blind/ answers or grade_blind could not run); "
-                        "blind-bank sanity skipped, not counted in preserved")
+                        "blind-bank smoke check skipped, not counted in preserved")
     aud = _run(_child_argv("audit", "--domain", args.domain))
-    # (2) unit preservation vs the package manifest
+    # (2) import coverage from the import report (the same verified parse;
+    # the pack is never re-opened): every knowledge id the package carried
+    # must now exist in the target, and no conflict may have been kept.
     _, _, kpath = domain_paths(args.domain)
-    tgt_units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    tgt_validated = [u for u in tgt_units if u.get("zone") == "VALIDATED"]
-    # (3) re-derive bound tests with the SOURCE domain's adapter
-    src_adapter = _load_adapter(src_domain)
-    rederive_ok, rederive_bad = 0, []
-    for u in tgt_validated:
-        if not hasattr(src_adapter, "verify_test_evidence"):
-            rederive_bad.append({"knowledge_id": u.get("knowledge_id"),
-                                 "reason": "source adapter has no test verifier"})
-            continue
-        ok, problems = src_adapter.verify_test_evidence(u)
-        if ok:
-            rederive_ok += 1
-        else:
-            rederive_bad.append({"knowledge_id": u.get("knowledge_id"), "problems": problems})
+    tgt_ids = {json.loads(ln).get("knowledge_id") for ln in
+               kpath.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    pkg_ids = set(imp.get("imported", [])) | set(imp.get("skipped_already_present", []))
+    coverage_missing = sorted(k for k in pkg_ids if k not in tgt_ids)
+    conflicts = imp.get("conflicts_target_kept", [])
+    # (3) packaged tests are untrusted input: they are never re-derived
+    # or executed here.
+    test_rederivation = {"status": "skipped_untrusted_package_tests",
+                         "validated_checked": 0, "rederived_ok": 0,
+                         "failed": []}
     package_integrity = {
         "kind": "tag_remeasurement",
         "note": ("Deterministic re-measurement of the STORED package under a "
                  "new model label. It proves the package survived the move; "
                  "it does NOT measure the new model's fresh answers — see "
-                 "fresh_model_capability."),
-        "blind_bank": {"status": "checked" if blind_available else "skipped",
+                 "fresh_model_capability. Imported units are informational "
+                 "CANDIDATEs; package test records are never executed."),
+        "blind_bank": {"status": "smoke-checked" if blind_available else "skipped",
+                       "scope": "public grader smoke check only — not a capability claim",
                        "reason": blind_reason,
                        "perfect_total": perfect.get("total"),
                        "wrong_total": wrong.get("total"),
                        "n_items": perfect.get("n_items")},
-        "unit_preservation": {"package_units": manifest.get("unit_count"),
-                              "target_units": len(tgt_units),
-                              "target_validated": len(tgt_validated),
-                              "preserved": len(tgt_units) == manifest.get("unit_count")},
-        "test_rederivation": {"validated_checked": len(tgt_validated),
-                              "rederived_ok": rederive_ok,
-                              "failed": rederive_bad},
+        "unit_preservation": {"package_units": imp.get("package_unit_count"),
+                              "imported": len(imp.get("imported", [])),
+                              "skipped_already_present": len(imp.get("skipped_already_present", [])),
+                              "conflicts": len(conflicts),
+                              "coverage_missing": coverage_missing,
+                              "preserved": (not coverage_missing and not conflicts)},
+        "test_rederivation": test_rederivation,
         "audit_summary": aud.get("summary"),
-        "preserved": (len(tgt_units) == manifest.get("unit_count")
-                      and rederive_ok == len(tgt_validated)
-                      and not rederive_bad
+        "preserved": (not coverage_missing and not conflicts
                       and (not blind_available or blind_ok)),
     }
     # --- (B) fresh-model capability: only from fresh answers -----------
@@ -2989,15 +3439,14 @@ def cmd_retest_pack(args):
            "unit_preservation": package_integrity["unit_preservation"],
            "test_rederivation": package_integrity["test_rederivation"],
            "audit_summary": aud.get("summary"),
-           "score_delta_model_change": 0.0,
+           "score_delta_model_change": None,
            "score_delta_fresh_model": fresh.get("delta"),
-           "delta_basis": ("score_delta_model_change is the TAG "
-                           "re-measurement delta (section package_integrity): "
-                           "blind-bank grades and test re-derivation are "
-                           "deterministic functions of the package + standard "
-                           "tables + adapter tables, so the same package scores "
-                           "identically under both labels. The fresh-model "
-                           "delta is score_delta_fresh_model (section "
+           "delta_basis": ("score_delta_model_change is null: no deterministic "
+                           "capability delta is asserted — packaged tests are "
+                           "untrusted and are never re-executed, and a tag "
+                           "change alone cannot be measured without fresh "
+                           "answers. The fresh-model delta is "
+                           "score_delta_fresh_model (section "
                            "fresh_model_capability) and is null unless fresh "
                            "answers were supplied."),
            "retested_at": now_iso()}
@@ -3012,7 +3461,8 @@ def cmd_first_run(args):
     """Run the mandatory first-run flow (core/firstrun.py). Exit 0 when
     the workspace is initialized, 2 otherwise."""
     return firstrun_api.run_first_run(
-        executor_version=EXECUTOR_VERSION, lang=getattr(args, "lang", None))
+        executor_version=EXECUTOR_VERSION, lang=getattr(args, "lang", None),
+        reconfigure=getattr(args, "reconfigure", False))
 
 
 def cmd_first_run_status(_args):
@@ -3028,7 +3478,7 @@ def main():
     p.add_argument("--workspace", default=None,
                    help="workspace root (default: $AUTOLEARN_BASE or ~/workspace/autolearn)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("probe")
+    pr_ = sub.add_parser("probe"); pr_.add_argument("--no-live", action="store_true", help="skip the public network fetch and the live web_search tier (reported unknown, no egress opened)")
     sub.add_parser("standards")
     v = sub.add_parser("validate"); v.add_argument("contract")
     c = sub.add_parser("create-run"); c.add_argument("contract"); c.add_argument("--run-id"); c.add_argument("--force", action="store_true")
@@ -3074,7 +3524,7 @@ def main():
     qz = sub.add_parser("quarantine"); qz.add_argument("--domain", required=True); qz.add_argument("--knowledge-id", required=True); qz.add_argument("--reason")
     rv = sub.add_parser("revoke"); rv.add_argument("--domain", required=True); rv.add_argument("--knowledge-id", required=True); rv.add_argument("--reason", required=True)
     tc = sub.add_parser("transfer-check"); tc.add_argument("--evidence", required=True, help="R8-B: JSON file with a transfer_evidence record (or list); verifies sealed / retrieval-zero-hit / generation evidence (core/transfer.py)")
-    fr = sub.add_parser("first-run"); fr.add_argument("--lang", default=None, choices=["en", "zh"], help="question language (default: from LANG/LC_ALL; en_ -> English, otherwise Chinese)")
+    fr = sub.add_parser("first-run"); fr.add_argument("--lang", default=None, choices=["en", "zh"], help="question language (default: from LANG/LC_ALL; en_ -> English, otherwise Chinese)"); fr.add_argument("--reconfigure", action="store_true", help="lock the current receipt and answer the first-run prompt again (remedy for a stale receipt)")
     sub.add_parser("first-run-status")
     args = p.parse_args()
     if getattr(args, "workspace", None):
@@ -3090,28 +3540,37 @@ def main():
     # Every command passes through here, including run-loop children
     # re-invoked via _child_argv (they carry --workspace and are
     # re-checked); in-process cmd_* calls bypass only by design.
-    if args.cmd in firstrun_api.LOCKED_COMMANDS:
-        _block = firstrun_api.gate_check(args.cmd, args)
-        if _block is not None:
-            _code, _msg = _block
-            print(_msg, file=sys.stderr)
-            return _code
-    fn = {"probe": cmd_probe, "standards": cmd_standards, "validate": cmd_validate, "create-run": cmd_create_run,
-          "ingest": cmd_ingest, "commit": cmd_commit, "knowledge": cmd_knowledge,
-          "step": cmd_step, "enqueue": cmd_enqueue, "cancel": cmd_cancel,
-          "status": cmd_status, "eval": cmd_eval, "publish": cmd_publish,
-          "apply": cmd_apply, "report": cmd_report, "expand": cmd_expand,
-          "compare": cmd_compare, "audit": cmd_audit, "finalize": cmd_finalize,
-          "promote": cmd_promote, "run-loop": cmd_run_loop, "regress": cmd_regress,
-          "decision-request": cmd_decision_request,
-          "submit-proposal": cmd_submit_proposal,
-          "grade-live": cmd_grade_live, "quarantine": cmd_quarantine,
-          "revoke": cmd_revoke, "export-pack": cmd_export_pack,
-          "transfer-check": cmd_transfer_check,
-          "import-pack": cmd_import_pack, "retest-pack": cmd_retest_pack,
-          "first-run": cmd_first_run,
-          "first-run-status": cmd_first_run_status}[args.cmd]
-    return fn(args)
+    # Managed-namespace failures — in the gate AND in the command — are
+    # a clean refusal (JSON, exit 2), never a traceback or a write
+    # outside the workspace.
+    try:
+        if args.cmd in firstrun_api.LOCKED_COMMANDS:
+            _block = firstrun_api.gate_check(args.cmd, args)
+            if _block is not None:
+                _code, _msg = _block
+                print(_msg, file=sys.stderr)
+                return _code
+        fn = {"probe": cmd_probe, "standards": cmd_standards, "validate": cmd_validate, "create-run": cmd_create_run,
+              "ingest": cmd_ingest, "commit": cmd_commit, "knowledge": cmd_knowledge,
+              "step": cmd_step, "enqueue": cmd_enqueue, "cancel": cmd_cancel,
+              "status": cmd_status, "eval": cmd_eval, "publish": cmd_publish,
+              "apply": cmd_apply, "report": cmd_report, "expand": cmd_expand,
+              "compare": cmd_compare, "audit": cmd_audit, "finalize": cmd_finalize,
+              "promote": cmd_promote, "run-loop": cmd_run_loop, "regress": cmd_regress,
+              "decision-request": cmd_decision_request,
+              "submit-proposal": cmd_submit_proposal,
+              "grade-live": cmd_grade_live, "quarantine": cmd_quarantine,
+              "revoke": cmd_revoke, "export-pack": cmd_export_pack,
+              "transfer-check": cmd_transfer_check,
+              "import-pack": cmd_import_pack, "retest-pack": cmd_retest_pack,
+              "first-run": cmd_first_run,
+              "first-run-status": cmd_first_run_status}[args.cmd]
+        return fn(args)
+    except WorkspacePathError as e:
+        print(json.dumps({"ok": False,
+                          "error": f"managed-path refusal: {e}"},
+                         ensure_ascii=False))
+        return 2
 
 if __name__ == "__main__":
     raise SystemExit(main())

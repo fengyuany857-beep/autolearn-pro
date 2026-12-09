@@ -24,7 +24,9 @@ neither connected. See `LIMITATIONS.md` before relying on anything here.
 | `KPACK.md` | Portable knowledge packages (`autolearn-kpack` v1): format, verification, and the two real example packs in `packages/`. |
 | `INSTALL.md` | Installation dependencies and host probing (`probe`), including the `yt-dlp` virtualenv that a clean install is missing. |
 | `USER-MANUAL.md` | User manual: install, start one real learning run, pause/resume, export a package. |
-| `COMPATIBILITY.md` | Compatibility matrix: host / model / domain combinations actually measured, and what is NOT verified. |\n| `dependencies.json` | Machine-readable dependency manifest (RC1-F): 24 entries, each with install, alternative, permissions, and a functional verify probe. |\n| `bin/bootstrap.py`, `bin/doctor.py` | Bootstrap (workspace layout + install plan; installs nothing without `--allow-install --yes`) and Doctor (functional dependency probes, not presence checks). |
+| `COMPATIBILITY.md` | Compatibility matrix: host / model / domain combinations actually measured, and what is NOT verified. |
+| `dependencies.json` | Machine-readable dependency manifest (RC1-F): 24 entries, each with install, alternative, permissions, and a functional verify probe. |
+| `bin/bootstrap.py`, `bin/doctor.py` | Bootstrap (workspace layout + MANUAL-ONLY install plan; installs nothing — `--allow-install`/`--yes` are recognised but fail early; use `first-run`) and Doctor (functional dependency probes, not presence checks). |
 | `CHANGELOG.md` | Version and change record, v1.0 → 1.1.0-r10, per round. |
 | `LIMITATIONS.md` | Honest limits: no independent examiner, no listening evaluation, no ASR/OCR, cost UNKNOWN, no continuous scheduling, flaky external search. |
 | `bin/`, `core/`, `adapters/` | The executor code itself (snapshot, see hashes below). |
@@ -36,14 +38,16 @@ neither connected. See `LIMITATIONS.md` before relying on anything here.
 ## Quick start (10 minutes)
 
 ```bash
-# 1. Put this tree at $HOME/workspace/autolearn  (the executor anchors
-#    all state there; see INSTALL.md for the clean-HOME isolation method)
-# 2. Self-check
-python3 bin/autolearn.py probe
-# 3. Run the minimal example (isolated, does not touch your real tree)
+# From a stock clone of this repository — no need to move the tree into
+# your HOME first; run.sh creates its own fresh workspace under $TMPDIR.
+# 1. Self-check (offline)
+python3 bin/autolearn.py probe --no-live
+# 2. Run the minimal example interactively (it refuses a non-TTY stdin;
+#    answer each first-run prompt yourself — it installs nothing)
 bash examples/minimal-run/run.sh
-# 4. Read the trace it leaves behind
-less examples/minimal-run/EXECUTION-TRACE.log
+# 3. Read the trace it prints at the end (a NEW trace under its fresh
+#    work root, e.g. $TMPDIR/autolearn-minimal-*/EXECUTION-TRACE.log —
+#    the shipped EXECUTION-TRACE.log is a historical artifact, not this run)
 ```
 
 Full instructions: `USER-MANUAL.md`. Installation detail: `INSTALL.md`.
@@ -57,8 +61,10 @@ Full instructions: `USER-MANUAL.md`. Installation detail: `INSTALL.md`.
   `791f2581be87ca6d4d7fe86523b3f9b5613f1e7539868e96411cd4c735208a43`
 - jrpg-orchestration pack sha256:
   `74ca663ae814a4597121c4bbbde2d985d63fbd4740e78d39b069c7c0a109b11a`
-- Package hash list: `HASHES.sha256` covers every file in this tree
-  (regenerated 2026-12-08; verify with `sha256sum -c HASHES.sha256`).
+- Package hash list: `HASHES.sha256` covers the files of the **original
+  snapshot** only — a baseline. Files changed after that snapshot (the
+  security-hardening edits on this branch) intentionally do not match;
+  it is a tamper-evidence baseline, not a manifest of this checkout.
 
 ## The one rule that changed during this release
 
@@ -85,6 +91,7 @@ One hole remains (R8-A gaps, found by this group, not fixed here):
 **current working directory**, not to the workspace — so with
 `AUTOLEARN_BASE` set but a different cwd, the generated contract lands
 outside the workspace. Pass an absolute `--out` path, or run from
-inside the workspace directory. Second hole: adapter modules load from
-the workspace only — install the release *inside* the workspace, or
-adapter commands crash (see `INSTALL.md` and `LIMITATIONS.md` §9).
+inside the workspace directory. Second hole (fixed on this branch):
+adapter modules used to load from the workspace only; they now resolve
+the workspace `adapters/` override first, then the shipped `adapters/`
+tree (see `ADAPTERS.md`).

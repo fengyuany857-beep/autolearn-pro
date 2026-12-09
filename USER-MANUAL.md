@@ -3,6 +3,15 @@
 > Executor **1.1.0-r10**. Release status: CANDIDATE — PUBLISHED requires
 > an independent examiner or a human approver.
 >
+> **Security-hardening note (this branch):** the executor never installs
+> dependencies itself. `first-run` presents a MANUAL-ONLY plan and asks
+> for your typed consent; answering "yes" records authorization of that
+> plan, it does not install anything — install each item per
+> `INSTALL.md`. `bootstrap --allow-install`/`--yes` are recognised but
+> refuse early. Where older sections below describe automatic
+> installation, `INSTALL.md` + the live `first-run` prompts are
+> authoritative.
+>
 > This manual is written for a reader who has never seen this system
 > before. Anything that depends on a particular host is marked as such.
 > Worked commands are taken from the real example in
@@ -32,10 +41,11 @@ virtualenv a clean install is missing: `INSTALL.md`.
 at a workspace root resolved as: `--workspace <dir>` >
 `AUTOLEARN_BASE` env var (alias `AUTOLEARN_WORKSPACE`) >
 `$HOME/workspace/autolearn`. For an isolated copy, point it at a fresh
-directory (no `$HOME` swap needed). **The workspace directory must
-contain the code** (`bin/`, `core/`, `adapters/`): adapter modules are
-loaded from the workspace only, so copy the release *into* the
-workspace you will use (see `INSTALL.md` for the gap this avoids):
+directory (no `$HOME` swap needed). Adapter modules resolve from the
+workspace `adapters/` directory first (locally trusted overrides), then
+the shipped `adapters/` tree, so a bare workspace without code still
+works with stock adapters; copying the release in remains the simplest
+setup.
 
 ```bash
 # 1. Make a clean workspace and put the release inside it

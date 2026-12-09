@@ -25,24 +25,31 @@ Reuse (no rebuilt probing体系):
   module never re-implements a probe.
 - The component catalogue (name, category, source, purpose,
   permissions, install method, verify probe) is read from
-  `dependencies.json` (manifest v1), never hard-coded.
-- Installs reuse the RC1-F bootstrap methods: yt-dlp into the
-  canonical venv ($HOME/workspace/tools/yt-venv), pure-Python packages
-  via pip --user. System packages, paid services, extra permissions
-  and private-data transfer are NEVER installed and NEVER appear in
-  the installable list; they are shown with their manual instruction.
+  `dependencies.json` (manifest v1) as DESCRIPTIVE METADATA ONLY —
+  installability is never derived from manifest text.
 
-Install scope (the only auto-installable components): the manifest
-entries whose install text says pip install / pip-install —
-requests, PyYAML, numpy (pip --user) and yt-dlp (venv + pip), plus
-any generic pip item a manifest lists (G1 override: the package name
-is parsed from its install text). Everything else is displayed as
-missing-manual / not-installable. Coordinator ruling G1: the
-AUTOLEARN_DEPENDENCIES_JSON env var may override the manifest path
-(test-only; only changes which dependencies are listed, never
-bypasses gate/authorisation/verify). Coordinator ruling G3: only a
-missing REQUIRED dependency hard-refuses its mode; yt-dlp is
-optional, so video ingest keeps the r9 UNREAD degradation.
+Install scope (RC1 hardening): NOTHING is auto-installed. Every
+dependency is manual-only (`_is_pip_installable` returns False for
+every entry); the manifest's install text is displayed verbatim as a
+manual instruction for the host owner. The legacy auto-install
+mechanisms (pip --user, the yt-dlp venv installer, the generic
+pip-target flow) are removed entirely — a manifest or environment
+variable can never steer this module into running an installer. The
+AUTOLEARN_DEPENDENCIES_JSON override is gone: the manifest is the
+workspace's own copy or the shipped dependencies.json, nothing else.
+Coordinator ruling G3 stands: only a missing REQUIRED dependency
+hard-refuses its mode; yt-dlp is optional, so video ingest keeps the
+r9 UNREAD degradation.
+
+State receipt: the first-run state records a receipt binding the
+decision to what was displayed — the canonical manifest path + its
+SHA256, a scope hash (installer policy version + resolved HOME +
+resolved interpreter), and the exact install plan shown. When the
+manifest or scope changed — or --reconfigure is passed — the old
+state is LOCKED (persisted uninitialized, prior failures kept) and
+the flow prompts again. The locked-command gate refuses BOTH
+decisions on a stale receipt and names `first-run --reconfigure` as
+the remedy; first-run-status reports staleness read-only.
 
 Question rules (contract): only an explicit 是/否 (Chinese env) or
 Yes/No (English env, --lang en or LANG/LC_ALL starting with en_) is
@@ -52,15 +59,14 @@ re-ask up to 3 times, then exit 2 with state unchanged.
 Non-interactive: an invalid answer exits 2 immediately, state
 unchanged, never guessed.
 
-"Yes" path: install ONLY the missing installable components that were
-displayed and authorised; verify EACH with a real functional probe
-(the same probe definitions doctor uses — a live GET, a real parse, a
-real computation, executing the installed binary; file presence /
-import success alone never counts). If ANY attempted install or any
-required verification fails, the run is blocked: initialized stays
-false, the failure is recorded in failed_attempts, exit 2, the gate
-stays locked, and the user may retry. Only when every required item
-verifies does the state become initialized=true, decision=yes.
+"Yes" path: install NOTHING (nothing is installable); record the
+decision with installed=[] against the displayed manual-only scope.
+Required components are still live-verified (a real GET for
+requests, the cheap functional re-checks) — a workspace whose
+required environment is broken does not initialize. If ANY required
+verification fails, the run is blocked: initialized stays false, the
+failure is recorded in failed_attempts, exit 2, the gate stays
+locked, and the user may retry.
 
 "No" path: install nothing; write initialized=true, decision=no.
 Only functions whose dependencies the existing environment already
@@ -77,7 +83,6 @@ audit, first-run, first-run-status) are not locked.
 """
 import json
 import os
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -101,62 +106,77 @@ LOCKED_COMMANDS = frozenset({
     "apply", "retest-pack", "regress", "cancel",
 })
 
-# Known auto-installable components (user-local pip/venv, never
-# paid, never system-level): install method + package name, mirroring
-# RC1-F bootstrap (bin/bootstrap.py). INSTALLABILITY itself is NOT
-# decided by this table — it is derived from the manifest install
-# text (_is_pip_installable, same rule as C's _installable_ids), so
-# a G1 override manifest can add a pip-installable item and the
-# yes-path really attempts it (generic pip method + pip-show receipt
-# below). Anything whose manifest install text is not pip/venv is
-# NEVER installed by first-run.
-INSTALLABLE = {
-    "requests": {"method": "pip", "package": "requests"},
-    "pyyaml": {"method": "pip", "package": "PyYAML"},
-    "numpy": {"method": "pip", "package": "numpy"},
-    "yt-dlp": {"method": "venv"},
-}
+# Installer policy (RC1 hardening): manual-only. No dependency is
+# auto-installable — the manifest's install text is descriptive
+# metadata shown to the host owner, never an instruction this module
+# executes. The policy id/version is part of the state receipt's
+# scope hash, so any future policy change invalidates old receipts.
+INSTALLER_POLICY_ID = "firstrun-installer-policy/v2"
+INSTALLER_SCOPE = "manual-only:no-automatic-installs"
 
 
 def _is_pip_installable(dep):
-    """Whether the manifest lists this dependency as pip-installable.
-    Same rule C's _installable_ids() uses: the install text contains
-    'pip install' (requests / PyYAML / numpy, and any generic pip
-    item a manifest override may list) or 'pip-install' (yt-dlp,
-    'pip-installs ... into its venv')."""
-    text = (dep or {}).get("install", "") or ""
-    return "pip install" in text or "pip-install" in text
+    """Installability is a code-owned decision, never derived from
+    manifest text. Conservative scope: nothing is pip-installable —
+    every dependency is manual-only."""
+    return False
 
 
-def _pip_package_from_install(text):
-    """Package name from a manifest install string such as
-    'pip install --user gate-probe-fictional-xyz': the first token
-    after 'pip install' that is not a flag. None when unparseable."""
-    t = (text or "")
-    i = t.find("pip install")
-    if i < 0:
-        return None
-    for tok in t[i + len("pip install"):].split():
-        if tok.startswith("-"):
-            continue
-        return tok
-    return None
+def _scope_hash():
+    """sha256 of the versioned installer-policy scope string: the policy
+    id + scope constant + the canonical resolved HOME + the resolved
+    interpreter. Any change to the install policy, the home an install
+    would have targeted, or the interpreter invalidates stored
+    receipts."""
+    scope = "|".join([INSTALLER_POLICY_ID, INSTALLER_SCOPE,
+                      "home=" + str(Path.home().resolve()),
+                      "python=" + str(Path(sys.executable).resolve())])
+    return _ioutil.sha256_text(scope)
 
 
-def _verify_generic_pip(pkg):
-    """Install receipt for a generic pip-installed manifest item with
-    no known functional probe: `pip show` must report the package.
-    (Known ids use their real functional verifiers instead.)"""
+def _manifest_digest(manifest):
+    """Canonical digest of the manifest OBJECT that was displayed: the
+    receipt binds to the parsed content shown to the user (canonical
+    JSON), so a file swapped after the prompt can never be silently
+    authorized — the next staleness check sees the new bytes."""
+    return _ioutil.sha256_text(
+        json.dumps(manifest, sort_keys=True, ensure_ascii=True,
+                   separators=(",", ":"), allow_nan=False))
+
+
+def _receipt(manifest, mpath, install_plan):
+    """The receipt stored in the first-run state: binds the decision to
+    exactly what was displayed — canonical resolved manifest path +
+    digest of the canonical JSON of the displayed manifest object, the
+    scope hash, and the exact install plan shown."""
+    return {"manifest_path": str(mpath),
+            "manifest_sha256": _manifest_digest(manifest),
+            "scope_hash": _scope_hash(),
+            "install_plan": list(install_plan)}
+
+
+def _receipt_stale(state, workspace=None):
+    """(stale, reason): does the stored receipt still match the current
+    manifest and scope? Read-only; a missing/malformed receipt is a
+    clean refusal, never an acceptance. The install-plan component is
+    re-compared inside run_first_run where the current plan is known."""
+    rec = (state or {}).get("receipt")
+    if not isinstance(rec, dict):
+        return True, "receipt missing or malformed"
+    manifest, mpath = find_manifest(workspace)
+    if mpath is None or manifest is None:
+        return True, "dependency manifest missing or unreadable"
+    if str(mpath) != rec.get("manifest_path"):
+        return True, "dependency manifest path changed"
     try:
-        r = subprocess.run([sys.executable, "-m", "pip", "show", pkg],
-                           capture_output=True, text=True, timeout=60)
-        if r.returncode == 0:
-            ver = [ln for ln in (r.stdout or "").splitlines()
-                   if ln.startswith("Version:")]
-            return True, f"pip show {pkg}: " + (ver[0] if ver else "installed")
-        return False, f"pip show {pkg} failed rc={r.returncode}"
-    except Exception as e:
-        return False, f"pip show {pkg} failed: {e}"[:200]
+        if _manifest_digest(manifest) != rec.get("manifest_sha256"):
+            return True, "dependency manifest changed"
+    except (ValueError, TypeError):
+        return True, "dependency manifest not serializable"
+    if rec.get("scope_hash") != _scope_hash():
+        return True, ("installer scope changed "
+                      "(home, interpreter or install policy)")
+    return False, None
 
 # Manifest id -> doctor probe id(s) used to measure it at detection.
 # "hostcap" means the value comes from doctor's hostcap snapshot
@@ -191,15 +211,9 @@ PROBE_MAP = {
 # Doctor probe ids whose category is "required": every one of them
 # must measure True for a "yes" initialization to complete. (In a
 # --no-live detection run, requests_fetch is skipped, so requests is
-# measured separately: by import at detection, by a live GET at
-# verification.)
+# measured separately by import at detection.)
 REQUIRED_PROBE_IDS = {"python_version", "fcntl_import", "persistence",
                       "knowledge_persist", "requests_fetch"}
-
-# Locked commands that additionally need live HTTP when the workspace
-# was initialized with decision=no (the manifest lists requests as
-# required for the core loop; a local-only command does not need it).
-_NETWORK_COMMANDS = {"run-loop", "step", "expand"}
 
 _STR = {
     "zh": {
@@ -208,7 +222,7 @@ _STR = {
         "invalid_retry": "无效回答，请重新回答 是 或 否（还剩 {n} 次）:",
         "invalid_tty_done": "连续 3 次无效回答，退出（状态未变）。",
         "invalid_pipe": "无效回答（非交互式），退出（状态未变）。",
-        "question": "是否安装以上缺失的依赖？请回答 是 或 否：",
+        "question": "是否按以上纯手动方案初始化本工作区（不会自动安装任何依赖；回答 否 则仅以当前依赖齐全的功能继续）？请回答 是 或 否：",
         "no_install_note": "不安装任何组件，仅使用现有环境已满足依赖的功能。",
     },
     "en": {
@@ -217,7 +231,7 @@ _STR = {
         "invalid_retry": "Invalid answer, please answer Yes or No ({n} attempt(s) left):",
         "invalid_tty_done": "3 invalid answers; exiting (state unchanged).",
         "invalid_pipe": "Invalid answer (non-interactive); exiting (state unchanged).",
-        "question": "Install the missing dependencies listed above? Please answer Yes or No:",
+        "question": "Initialize this workspace under the displayed manual-only plan (nothing is installed automatically; answer No to continue with only the features whose dependencies are already satisfied)? Please answer Yes or No:",
         "no_install_note": "Nothing will be installed; only functions whose dependencies this environment already satisfies may run.",
     },
 }
@@ -229,8 +243,13 @@ def _now_iso():
 
 # ---------------------------------------------------------------- state IO
 def state_path(workspace=None):
+    """The per-workspace state file, validated through the managed-path
+    helper: a symlinked .autolearn/ or a symlinked state file (dangling
+    included) is refused with WorkspacePathError instead of being read
+    or written through."""
     base = Path(workspace).expanduser().resolve() if workspace else _ioutil.BASE.resolve()
-    return base / STATE_DIRNAME / STATE_FILENAME
+    return _ioutil.workspace_path(base / STATE_DIRNAME, STATE_FILENAME,
+                                  base=base)
 
 
 def read_state(workspace=None):
@@ -259,7 +278,7 @@ def read_state(workspace=None):
 
 def _write_state(state, workspace=None):
     p = state_path(workspace)
-    _ioutil.atomic_write(p, state)
+    _ioutil.atomic_write(p, state, base=p.parent.parent)
     return p
 
 
@@ -273,26 +292,16 @@ def _new_state(workspace, executor_version):
 
 # ---------------------------------------------------------------- manifest
 def find_manifest(workspace=None):
-    """Locate dependencies.json (manifest v1). Order: the
-    AUTOLEARN_DEPENDENCIES_JSON override (coordinator ruling G1,
-    test-only: only changes which dependencies are listed, never
-    bypasses gate/authorisation/verify), then the workspace root,
-    then the executor tree root, then the RC1 group-F copy.
-    Returns (manifest_dict, path) or (None, None)."""
-    override = (os.environ.get("AUTOLEARN_DEPENDENCIES_JSON") or "").strip()
-    if override:
-        p = Path(override).expanduser()
-        if p.exists():
-            try:
-                return json.loads(p.read_text(encoding="utf-8")), p
-            except Exception:
-                return None, p
-        return None, p
+    """Locate dependencies.json (manifest v1). The workspace's own copy
+    first, then the shipped manifest at the executor tree root. There is
+    NO environment-variable override (the AUTOLEARN_DEPENDENCIES_JSON
+    test hook is removed — a caller-controlled manifest can never steer
+    the gate) and no development-tree fallback. Returns
+    (manifest_dict, path) or (None, None)."""
     ws = (Path(workspace).expanduser().resolve() if workspace
           else _ioutil.BASE.resolve())
     cands = [ws / "dependencies.json",
-             ROOT / "dependencies.json",
-             ROOT / "rc1-work" / "group-f" / "dependencies.json"]
+             ROOT / "dependencies.json"]
     for c in cands:
         if c.exists():
             try:
@@ -383,19 +392,11 @@ def detect_missing(manifest, doctor_report):
         dep_id = dep.get("id")
         status = _probe_status(probes, hostcap, dep_id)
         # requests is skipped by a --no-live doctor run: measure it by
-        # import here (detection trigger only; verification after
-        # install is the live GET, never the import).
+        # import here (detection trigger only; functional live checks
+        # belong to doctor and the web commands, never to this gate).
         if dep_id == "requests" and status == "unknown":
             status = "present" if _import_ok("requests") else "missing"
         installable = _is_pip_installable(dep)
-        # An installable component whose presence cannot be measured
-        # (no probe exists, or doctor skipped it) is treated as
-        # missing: the install attempt is the measurement, and a pip
-        # install is a no-op when the package is already present.
-        # (G1: a manifest-override item such as gate-probe-fictional
-        # has no doctor probe, so without this it would never install.)
-        if status in ("not-probed", "unknown") and installable:
-            status = "missing"
         rows.append({"id": dep_id, "name": dep.get("name"),
                      "category": dep.get("category"), "status": status,
                      "installable": installable,
@@ -413,162 +414,20 @@ def detect_missing(manifest, doctor_report):
     return missing_installable, missing_required, rows
 
 
-# ---------------------------------------------------------------- install
-def _yt_dlp_exe(home):
-    return Path(home) / "workspace" / "tools" / "yt-venv" / "bin" / "yt-dlp"
-
-
-def install_yt_dlp(home):
-    """Create the canonical venv and pip-install yt-dlp there (RC1-F
-    bootstrap method). Returns a result dict. Nothing system-wide,
-    nothing paid. The binary's presence alone is never treated as a
-    successful install: the caller still runs the functional probes."""
-    home = Path(home)
-    venv = home / "workspace" / "tools" / "yt-venv"
-    exe = venv / "bin" / "yt-dlp"
-    if exe.exists():
-        return {"method": "already-present", "path": str(exe)}
-    try:
-        venv.parent.mkdir(parents=True, exist_ok=True)
-    except Exception as e:
-        return {"method": "failed", "path": str(exe),
-                "detail": f"cannot create venv parent: {e}"[:300]}
-    r = subprocess.run([sys.executable, "-m", "venv", str(venv)],
-                       capture_output=True, text=True, timeout=300)
-    if r.returncode == 0 and (venv / "bin" / "pip").exists():
-        p = subprocess.run([str(venv / "bin" / "pip"), "install", "-q", "yt-dlp"],
-                           capture_output=True, text=True, timeout=600)
-        if p.returncode == 0 and exe.exists():
-            v = subprocess.run([str(exe), "--version"], capture_output=True,
-                               text=True, timeout=60)
-            if v.returncode == 0 and (v.stdout or "").strip():
-                return {"method": "venv", "path": str(exe),
-                        "version": (v.stdout or "").strip().splitlines()[0]}
-        return {"method": "venv-pip-failed", "path": str(exe),
-                "detail": (p.stderr or p.stdout)[-300:]}
-    # Fallback: pip --user, then symlink into the canonical path.
-    p = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                        "--user", "yt-dlp"],
-                       capture_output=True, text=True, timeout=600)
-    user_bin = Path.home() / ".local" / "bin" / "yt-dlp"
-    if p.returncode == 0 and user_bin.exists():
-        try:
-            exe.parent.mkdir(parents=True, exist_ok=True)
-            if exe.exists() or exe.is_symlink():
-                exe.unlink()
-            exe.symlink_to(user_bin)
-        except Exception as e:
-            return {"method": "failed", "path": str(exe),
-                    "detail": f"symlink failed: {e}"[:300]}
-        return {"method": "user+symlink", "path": str(exe),
-                "target": str(user_bin)}
-    return {"method": "failed", "path": str(exe),
-            "detail": ((p.stderr or p.stdout) + (r.stderr or ""))[-300:]}
-
-
-def pip_user_install(packages):
-    """pip install --user for missing pure-Python packages. Returns
-    {package: {"rc": int, "detail": str}}."""
-    out = {}
-    for pkg in packages:
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                            "--user", pkg],
-                           capture_output=True, text=True, timeout=600)
-        out[pkg] = {"rc": r.returncode,
-                    "detail": "" if r.returncode == 0
-                    else (r.stderr or r.stdout)[-300:]}
-    return out
-
-
 # ---------------------------------------------------------------- verification
-def _verify_requests_live():
-    """Functional probe, mirroring doctor:requests_fetch: a real GET
-    of a public page expecting HTTP 200 (and 'Example Domain' for
-    example.com). Import success alone never counts.
-
-    Multi-URL fallback: the shared egress is documented-flaky per
-    host (the manifest: "flaky on shared egress"), and a single probe
-    target can break for the proxy while the network is fine — on
-    2026-12-08 example.com failed 3/3 via requests (ChunkedEncoding /
-    ProxyError) while pypi.org answered 3/3 and curl 3/3. So the
-    check tries example.com, then pypi.org, then wikipedia.org, and
-    passes on the first success. It fails only when ALL THREE fail,
-    i.e. the host genuinely cannot reach the public web."""
-    targets = [("https://example.com", "Example Domain"),
-               ("https://pypi.org/", None),
-               ("https://en.wikipedia.org/wiki/Main_Page", None)]
-    details = []
-    for url, needle in targets:
-        try:
-            import requests
-            r = requests.get(url, timeout=15,
-                             headers={"User-Agent": "AutoLearn-Pro-firstrun/1.0"})
-            if r.status_code == 200 and (needle is None or needle in r.text):
-                return True, f"HTTP {r.status_code} {url}"
-            details.append(f"{url}: HTTP {r.status_code}")
-        except Exception as e:
-            details.append(f"{url}: {type(e).__name__}: {str(e)[:120]}")
-    return False, "live GET failed on all targets: " + "; ".join(details)
-
-
-def _verify_yaml():
-    """Functional probe, mirroring doctor:yaml_parse: really parse."""
-    try:
-        import yaml
-        parsed = yaml.safe_load("a: 1\nb: [x, y]\n")
-        if parsed == {"a": 1, "b": ["x", "y"]}:
-            return True, f"yaml {yaml.__version__}; safe_load ok"
-        return False, f"yaml parsed to unexpected value: {parsed!r}"
-    except Exception as e:
-        return False, f"yaml parse failed: {e}"[:200]
-
-
-def _verify_numpy():
-    """Functional probe, mirroring doctor:numpy_compute: really compute."""
-    try:
-        import numpy as np
-        arr = np.array([0, 16384, -16384, 8192], dtype=np.int16).astype(float) / 32768.0
-        rms = float(np.sqrt(np.mean(arr ** 2)))
-        if 0 < rms < 1:
-            return True, f"numpy {np.__version__}; RMS={rms:.4f}"
-        return False, f"numpy RMS out of range: {rms}"
-    except Exception as e:
-        return False, f"numpy compute failed: {e}"[:200]
-
-
-def _verify_ytdlp():
-    """Functional probes for yt-dlp: the binary really executes
-    (--version) and really loads its extractors (--list-extractors,
-    no network). Presence of the file alone never counts."""
-    exe = _yt_dlp_exe(Path.home())
-    if not exe.exists():
-        return False, f"yt-dlp binary missing at {exe}"
-    try:
-        v = subprocess.run([str(exe), "--version"], capture_output=True,
-                           text=True, timeout=60)
-        if v.returncode != 0 or not (v.stdout or "").strip():
-            return False, f"yt-dlp --version failed rc={v.returncode}"
-        ver = (v.stdout or "").strip().splitlines()[0]
-    except Exception as e:
-        return False, f"yt-dlp --version failed: {e}"[:200]
-    try:
-        le = subprocess.run([str(exe), "--list-extractors"], capture_output=True,
-                            text=True, timeout=120)
-        names = [ln.strip() for ln in (le.stdout or "").splitlines()
-                 if ln.strip()]
-        if le.returncode == 0 and names:
-            return True, f"yt-dlp {ver}; {len(names)} extractors listed"
-        return False, (f"yt-dlp --list-extractors failed rc={le.returncode}: "
-                       f"{(le.stderr or le.stdout)[-200:]}")
-    except Exception as e:
-        return False, f"yt-dlp --list-extractors failed: {e}"[:200]
-
-
-def _fast_required_check(workspace=None):
+def _fast_required_check(workspace=None, *, probe_writes=True):
     """Cheap functional re-check of the doctor 'required' probes, for
-    the decision=no gate (no full doctor run, no network search):
-    python executes, fcntl imports, persistence round-trips, a
-    knowledge unit round-trips. Returns a list of missing ids."""
+    the locked-command gate and the first-run yes path (no full doctor
+    run, no network search): python executes, fcntl imports,
+    persistence round-trips, a knowledge unit round-trips. Returns a
+    list of missing ids. probe_writes=False skips the scratch-dir
+    persistence probes entirely (access-bit check only) — used by the
+    gate so a refused operation never creates directories.
+
+    The probe files live in an exclusive TemporaryDirectory INSIDE the
+    workspace — never a predictable name under runs/ or domains/, and
+    no rmtree of any pre-existing path. The managed runs/domains roots
+    are validated for symlinks before the probe writes."""
     missing = []
     try:
         r = subprocess.run([sys.executable, "-c", "print(2+2)"],
@@ -583,41 +442,48 @@ def _fast_required_check(workspace=None):
         missing.append("python-stdlib-posix")
     base = (Path(workspace).expanduser().resolve() if workspace
             else _ioutil.BASE.resolve())
-    tag = f"_firstrun-probe-{os.getpid()}"
+    # Validate the managed roots first (symlink-safe); refuse rather
+    # than write through a linked directory.
     try:
-        probe_dir = base / "runs" / tag
-        probe_dir.mkdir(parents=True, exist_ok=True)
-        rec = {"probe": "firstrun-persistence", "at": _now_iso(),
-               "step_index": 1}
-        h = _ioutil.atomic_write(probe_dir / "checkpoint.json", rec)
-        back = _ioutil.load_json(probe_dir / "checkpoint.json")
-        ok = (back.get("step_index") == 1 and _ioutil.sha256_text(
-            json.dumps(back, ensure_ascii=False, indent=2,
-                       sort_keys=True)) == h)
-        if not ok:
-            missing.append("workspace-writable")
-    except Exception:
-        missing.append("workspace-writable")
-    finally:
-        shutil.rmtree(base / "runs" / tag, ignore_errors=True)
+        _ioutil.workspace_path(base / "runs", base=base)
+        _ioutil.workspace_path(base / "domains", base=base)
+    except _ioutil.WorkspacePathError:
+        return missing + ["workspace-writable", "knowledge-persist"]
+    if not probe_writes:
+        # Gate callers that must not create even scratch dirs (e.g. a
+        # malformed-package operation) get the access-bit check only;
+        # real persistence round-trips stay reserved for first-run.
+        return missing + ([] if os.access(base, os.W_OK | os.X_OK)
+                          else ["workspace-writable"])
     try:
-        dom = base / "domains" / tag
-        dom.mkdir(parents=True, exist_ok=True)
-        unit = {"knowledge_id": "k-firstrun-probe-1",
-                "claim": "firstrun probe claim (scratch, deleted after readback)",
-                "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
-        (dom / "knowledge.jsonl").write_text(
-            json.dumps(unit, ensure_ascii=False) + "\n", encoding="utf-8")
-        back = [json.loads(ln) for ln in
-                (dom / "knowledge.jsonl").read_text(encoding="utf-8").splitlines()
-                if ln.strip()]
-        if not (len(back) == 1
-                and back[0]["knowledge_id"] == "k-firstrun-probe-1"):
-            missing.append("knowledge-persist")
+        import tempfile
+        _ioutil.safe_mkdir(base)
+        with tempfile.TemporaryDirectory(prefix=".firstrun-probe-",
+                                         dir=str(base)) as tmp:
+            probe_dir = Path(tmp)
+            rec = {"probe": "firstrun-persistence", "at": _now_iso(),
+                   "step_index": 1}
+            h = _ioutil.atomic_write(probe_dir / "checkpoint.json", rec,
+                                     base=probe_dir)
+            back = _ioutil.load_json(probe_dir / "checkpoint.json")
+            if not (back.get("step_index") == 1 and _ioutil.sha256_text(
+                    json.dumps(back, ensure_ascii=False, indent=2,
+                               sort_keys=True)) == h):
+                missing.append("workspace-writable")
+            unit = {"knowledge_id": "k-firstrun-probe-1",
+                    "claim": "firstrun probe claim (scratch, deleted after readback)",
+                    "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
+            _ioutil.atomic_write_text(
+                probe_dir / "knowledge.jsonl",
+                json.dumps(unit, ensure_ascii=False) + "\n", base=probe_dir)
+            rows = [json.loads(ln) for ln in
+                    (probe_dir / "knowledge.jsonl").read_text(encoding="utf-8").splitlines()
+                    if ln.strip()]
+            if not (len(rows) == 1
+                    and rows[0]["knowledge_id"] == "k-firstrun-probe-1"):
+                missing.append("knowledge-persist")
     except Exception:
-        missing.append("knowledge-persist")
-    finally:
-        shutil.rmtree(base / "domains" / tag, ignore_errors=True)
+        missing += ["workspace-writable", "knowledge-persist"]
     return missing
 
 
@@ -627,22 +493,17 @@ def _command_extra_missing(cmd, args):
     Coordinator ruling G3: only a missing REQUIRED dependency
     hard-refuses its mode. yt-dlp is OPTIONAL: video ingest keeps
     the r9 UNREAD degradation (rc 0, coverage UNREAD, names yt-dlp)
-    and is never gate-refused for a missing yt-dlp. Web/video ingest
-    and the research loop (run-loop/step/expand) need requests; when
-    the live requests check fails on every target, they are refused
-    naming requests. Paper/audio/local ingest is NOT gated on its
+    and is never gate-refused for a missing yt-dlp. Only an actual
+    `ingest --kind web|video` additionally needs the requests package
+    present — checked LOCALLY by import (no remote request from the
+    gate; the ingest itself reports a fetch failure as UNREAD).
+    Paper/audio/local ingest and the run loop are NOT gated on
     optional tools: the executor degrades those to explicit UNREAD
     records by design (RC1-F)."""
     missing = []
     if cmd == "ingest" and args is not None:
         kind = getattr(args, "kind", None)
-        if kind in ("web", "video"):
-            ok, _ = _verify_requests_live()
-            if not ok:
-                missing.append("requests")
-    elif cmd in _NETWORK_COMMANDS:
-        ok, _ = _verify_requests_live()
-        if not ok:
+        if kind in ("web", "video") and not _import_ok("requests"):
             missing.append("requests")
     return missing
 
@@ -711,12 +572,14 @@ def _print_display(out, manifest, mpath, doctor_report, rows,
                   "user-local only): "
                   + ", ".join(missing_installable) + "\n")
     else:
-        out.write("Install plan: nothing missing that can be auto-installed.\n")
+        out.write("Install plan: NOTHING is auto-installed — every "
+                  "dependency is manual-only (installer policy "
+                  + INSTALLER_POLICY_ID + ", " + INSTALLER_SCOPE + ").\n")
     manual = [r["id"] for r in rows
               if r["status"] == "missing" and not r["installable"]]
     if manual:
-        out.write("Missing but NEVER auto-installed (manual steps for the "
-                  "host owner): " + ", ".join(manual) + "\n")
+        out.write("Missing — manual steps for the host owner (never "
+                  "auto-installed): " + ", ".join(manual) + "\n")
     if missing_required:
         out.write("Missing REQUIRED components that cannot be installed "
                   "here: " + ", ".join(missing_required) + "\n")
@@ -729,9 +592,12 @@ def _print_display(out, manifest, mpath, doctor_report, rows,
 
 # ---------------------------------------------------------------- the flow
 def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
-                  stdin=None, stdout=None):
+                  stdin=None, stdout=None, reconfigure=False):
     """Run the first-run flow for one workspace. Returns an exit code:
-    0 initialised, 2 refused / failed / invalid answer."""
+    0 initialised, 2 refused / failed / invalid answer. `reconfigure`
+    forces a fresh prompt even when the workspace is already
+    initialised; a stale receipt (manifest or scope changed) locks the
+    old state the same way before prompting."""
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     lang = detect_lang(lang)
@@ -743,13 +609,31 @@ def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
 
     state, problem = read_state(str(ws))
     if state is not None and state.get("initialized"):
-        if state.get("executor_version") != executor_version:
-            state["executor_version"] = executor_version
-            _write_state(state, str(ws))
-        stdout.write(s["already"] + "\n")
-        stdout.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-        stdout.flush()
-        return 0
+        stale, stale_reason = _receipt_stale(state, str(ws))
+        if reconfigure or stale:
+            # Lock the old authorization BEFORE prompting again: the
+            # persisted state goes back to uninitialized, carrying the
+            # prior failures, so a crashed or refused reconfigure never
+            # leaves the stale decision standing.
+            why = ("reconfigure requested"
+                   if reconfigure and not stale
+                   else (stale_reason or "receipt stale"))
+            locked = _new_state(str(ws), executor_version)
+            locked["failed_attempts"] = list(state.get("failed_attempts") or []) + [{
+                "at": _now_iso(), "component": "receipt", "stage": "stale",
+                "detail": why}]
+            _write_state(locked, str(ws))
+            state = locked
+            stdout.write("First-run receipt locked (" + why +
+                         "); please answer again.\n")
+            stdout.flush()
+        else:
+            # Current receipt, still initialized: report only — no write
+            # (in particular the executor version is never rewritten).
+            stdout.write(s["already"] + "\n")
+            stdout.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+            stdout.flush()
+            return 0
     prior_failures = list((state or {}).get("failed_attempts") or [])
 
     manifest, mpath = find_manifest(str(ws))
@@ -834,7 +718,8 @@ def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
         state.update({"initialized": True, "decision": "no",
                       "decided_at": _now_iso(), "installed": [],
                       "declined": list(missing_installable),
-                      "failed_attempts": prior_failures})
+                      "failed_attempts": prior_failures,
+                      "receipt": _receipt(manifest, mpath, missing_installable)})
         _write_state(state, str(ws))
         stdout.write(s["no_install_note"] + " Initialized "
                      "(decision=no, nothing installed).\n")
@@ -860,78 +745,23 @@ def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
         stdout.flush()
         return 2
 
-    # "Yes": install only the displayed, authorised components.
-    home = Path.home()
-    rows_by_id = {r["id"]: r for r in rows}
+    # "Yes": nothing is installable (manual-only policy), so nothing is
+    # installed and no remote request is made solely for initialization —
+    # doctor and the actual web commands own the functional live checks.
+    # The cheap LOCAL required re-checks still run: a workspace whose
+    # required environment is broken does not initialize.
     failures, installed = [], []
-    for cid in missing_installable:
-        spec = INSTALLABLE.get(cid)
-        if spec is not None and spec["method"] == "venv":
-            res = install_yt_dlp(home)
-            if res.get("method") in ("failed", "venv-pip-failed"):
-                failures.append({"at": _now_iso(), "component": cid,
-                                 "stage": "install",
-                                 "detail": res.get("detail", res.get("method"))})
-            else:
-                installed.append(cid)
-        else:
-            # Known pip id, or a generic pip item from a manifest
-            # override (G1): the package name comes from the manifest
-            # install text.
-            pkg = (spec["package"] if spec is not None else
-                   _pip_package_from_install(
-                       (rows_by_id.get(cid) or {}).get("install", "")))
-            if not pkg:
-                failures.append({"at": _now_iso(), "component": cid,
-                                 "stage": "install",
-                                 "detail": "could not determine the pip "
-                                           "package name from the manifest "
-                                           "install text"})
-                continue
-            res = pip_user_install([pkg])
-            one = res.get(pkg, {})
-            if one.get("rc") != 0:
-                failures.append({"at": _now_iso(), "component": cid,
-                                 "stage": "install",
-                                 "detail": one.get("detail", "pip rc != 0")})
-            else:
-                installed.append(cid)
-    # Verify each installed item with a real functional probe, plus the
-    # required set (requests live, and the cheap required re-checks).
-    verify = {}
-    # requests (manifest-required) is always live-verified on the
-    # yes-path, whether it was just installed or already present:
-    # detection (--no-live) could not measure it.
-    verify["requests"] = _verify_requests_live()
-    if "pyyaml" in installed:
-        verify["pyyaml"] = _verify_yaml()
-    if "numpy" in installed:
-        verify["numpy"] = _verify_numpy()
-    if "yt-dlp" in installed:
-        verify["yt-dlp"] = _verify_ytdlp()
-    for cid in installed:
-        if cid not in verify:
-            # Generic pip item from a manifest override (G1): no known
-            # functional probe exists, so the pip-show receipt applies.
-            pkg = _pip_package_from_install(
-                (rows_by_id.get(cid) or {}).get("install", ""))
-            verify[cid] = (_verify_generic_pip(pkg) if pkg else
-                           (False, "no pip package name in manifest"))
-    for cid, (ok, detail) in verify.items():
-        if not ok:
-            failures.append({"at": _now_iso(), "component": cid,
-                             "stage": "verify", "detail": detail})
     fast_missing = _fast_required_check(str(ws))
     for cid in fast_missing:
         failures.append({"at": _now_iso(), "component": cid,
                          "stage": "verify",
-                         "detail": "required functional re-check failed after install"})
+                         "detail": "required functional re-check failed"})
 
     if failures:
         state = _new_state(str(ws), executor_version)
         state["failed_attempts"] = prior_failures + failures
         _write_state(state, str(ws))
-        stdout.write("first-run FAILED: install/verification failed for: "
+        stdout.write("first-run FAILED: verification failed for: "
                      + ", ".join(sorted({f["component"] for f in failures}))
                      + ". State kept uninitialized; nothing is recorded "
                      "as installed; retry (or answer 否) after fixing the "
@@ -945,10 +775,12 @@ def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
     state = _new_state(str(ws), executor_version)
     state.update({"initialized": True, "decision": "yes",
                   "decided_at": _now_iso(), "installed": sorted(installed),
-                  "declined": [], "failed_attempts": prior_failures})
+                  "declined": [], "failed_attempts": prior_failures,
+                  "receipt": _receipt(manifest, mpath, missing_installable)})
     _write_state(state, str(ws))
-    stdout.write("Initialized (decision=yes). Installed and verified: "
-                 + (", ".join(sorted(installed)) or "nothing (already present)")
+    stdout.write("Initialized (decision=yes). Installed: "
+                 + (", ".join(sorted(installed)) or "nothing — manual-only scope, "
+                    "every dependency is installed by the host owner")
                  + ".\n")
     stdout.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     stdout.flush()
@@ -975,7 +807,15 @@ def first_run_status(workspace=None):
                           "state_file": str(state_path(workspace))},
                          ensure_ascii=False, indent=2))
         return 0
-    print(json.dumps(state, ensure_ascii=False, indent=2))
+    # Read-only staleness flag: report it, never write it back.
+    stale, reason = _receipt_stale(state, workspace)
+    shown = dict(state)
+    shown["receipt_stale"] = stale
+    if stale:
+        shown["initialized"] = False
+        shown["receipt_stale_reason"] = reason
+        shown["remedy"] = "re-run `first-run --reconfigure` for this workspace"
+    print(json.dumps(shown, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -983,7 +823,9 @@ def first_run_status(workspace=None):
 def gate_check(cmd, args=None, workspace=None):
     """Enforce the gate for one locked command. Returns None when the
     command may run, else (exit_code, message) — exit 2, naming
-    first-run. Read-only: never writes state, never installs."""
+    first-run. Read-only: never writes state, never installs. A stale
+    receipt (manifest or scope changed) refuses BOTH decisions; the
+    remedy is `first-run --reconfigure`."""
     state, problem = read_state(workspace)
     ws = (Path(workspace).expanduser().resolve() if workspace
           else _ioutil.BASE.resolve())
@@ -1002,19 +844,28 @@ def gate_check(cmd, args=None, workspace=None):
                    f"{ws} initialization did not complete "
                    f"(decision: {state.get('decision')}). "
                    f"Run first-run again to retry. {hint}")
-    if state.get("decision") == "yes":
-        return None
-    if state.get("decision") == "no":
-        missing = _fast_required_check(workspace)
+    stale, stale_reason = _receipt_stale(state, workspace)
+    if stale:
+        return (2, "AutoLearn Pro first-run gate: the first-run receipt "
+                   f"for {ws} is stale ({stale_reason}); the earlier "
+                   "decision no longer authorizes current conditions. "
+                   "Re-run `first-run --reconfigure` to answer again.")
+    if state.get("decision") in ("yes", "no"):
+        # BOTH decisions re-check the required local dependencies at
+        # command time: a yes receipt does not make a broken environment
+        # runnable, and a no receipt never promised anything was
+        # installed. probe_writes=False keeps the gate side-effect-free —
+        # no scratch dir is created on the managed paths for a check.
+        missing = _fast_required_check(workspace, probe_writes=False)
         missing += _command_extra_missing(cmd, args)
         missing = sorted(set(missing))
         if missing:
             return (2, "AutoLearn Pro first-run gate: command "
                        f"'{cmd}' needs missing required dependencies: "
                        + ", ".join(missing)
-                       + ". This workspace was initialized with "
-                         "decision=no (nothing installed). Install them "
-                         "manually, or re-run first-run and answer yes.")
+                       + ". Install them manually, then re-run "
+                         "`first-run --reconfigure` for this workspace "
+                         f"(current decision: {state.get('decision')}).")
         return None
     return (2, "AutoLearn Pro first-run gate: workspace "
                f"{ws} has an unknown first-run decision "

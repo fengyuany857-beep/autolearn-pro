@@ -70,9 +70,8 @@ def cmd_generate(args) -> int:
     except ValueError as e:
         print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
         return 2
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(contract, ensure_ascii=False, indent=2) + "\n",
-                   encoding="utf-8")
+    _ioutil.write_explicit_text(
+        out, json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({
         "ok": True,
         "contract_path": str(out),

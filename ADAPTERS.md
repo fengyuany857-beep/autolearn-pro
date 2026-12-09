@@ -101,18 +101,27 @@ its scratch dir, and the scratch dir is removed afterwards).
 **Purpose.** The plugin seam. The generic core loads a domain adapter
 by `domain_id` and never imports any concrete adapter itself.
 
-**Loading.** `load_adapter(domain_id)`:
+**Loading.** `load_adapter(domain_id)` (RC1 hardening):
 
-1. convention: module name = `domain_id` with `-` replaced by `_`,
-   under `adapters/`;
+1. convention: module basename = `domain_id` with `-` replaced by `_`,
+   resolved to the *exact file* `adapters/<basename>.py` — first under
+   the workspace `adapters/` (workspace-provided adapters are locally
+   trusted code, not executable data), then under the shipped
+   `adapters/` in the executor tree. There is no `sys.path`
+   manipulation and no import by a user-controlled module name: the
+   file is loaded via `importlib.util.spec_from_file_location` under a
+   unique internal name, and symlinked adapter files are refused;
 2. explicit in-memory registry (`register_adapter(domain_id,
-   module_name)`, used by tests);
+   module_name)`, used by tests) — still resolved to a basename file
+   under `adapters/`, never an arbitrary module path;
 3. `generic_research` fallback — an unknown domain never crashes the
    core (the fallback is recorded in the step result, not silently
    upgraded);
-4. ported-domain hint: an imported package records `adapter_from_domain`
-   in the target manifest, consulted only when the target has no adapter
-   of its own.
+4. ported-domain hint: an imported package may record
+   `adapter_from_domain` in the target manifest, consulted only when
+   the target has no adapter of its own AND the hint names a stock
+   adapter from the fixed `STOCK_DOMAIN_ADAPTERS` table — package
+   metadata can never steer loading to arbitrary code.
 
 **Interface.** A module under `adapters/`; only `run_step` is required,
 the rest are optional hooks the core probes with `getattr`:
@@ -155,6 +164,15 @@ score_live_answers(items, answers) -> per-item scores
     # Live grading of a model's answers to a capability holdout,
     # deriving expected answers from adapter tables.
 ```
+
+**The `programming` adapter is execution-disabled (RC1 hardening).**
+`adapters/programming.py` runs no snippet: `practice` returns
+`{"outcome": "FAIL"}` with the reason
+`"programming execution disabled: no trusted isolation is available"`,
+`verify_test_evidence` refuses every attestation the same way, and
+`score_holdout` always reports failure. Seeding, review and gap steps
+still work. This is a hard boundary, not a degradation: no code path in
+the executor executes model- or package-supplied programs.
 
 **Rules for a new adapter.**
 

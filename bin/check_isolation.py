@@ -46,6 +46,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from core import ioutil as _ioutil  # noqa: E402
 BLIND = ROOT / "blind"
 QUESTIONS = BLIND / "questions"
 SEALED = BLIND / "sealed"
@@ -210,13 +212,13 @@ def check_d(findings, verbose):
     tmp = Path(tempfile.mkdtemp(prefix="r5-answerer-ws-"))
     try:
         ws = tmp / "ws"
-        (ws / "questions").mkdir(parents=True)
+        _ioutil.safe_mkdir(ws / "questions", base=tmp)
         for f in QUESTIONS.iterdir():
             if f.is_file():
-                shutil.copy2(f, ws / "questions" / f.name)
-        (ws / "packages").mkdir()
+                _ioutil.safe_copy_file(f, ws / "questions" / f.name, base=tmp)
+        _ioutil.safe_mkdir(ws / "packages", base=tmp)
         for f in sorted((ROOT / "packages").glob("r5-claims-*.txt")):
-            shutil.copy2(f, ws / "packages" / f.name)
+            _ioutil.safe_copy_file(f, ws / "packages" / f.name, base=tmp)
         sealed = sealed_hashes()
         if not SEALED.exists():
             findings.append("D: SKIPPED sealed-collision sub-checks \u2014 blind/sealed/ absent "
