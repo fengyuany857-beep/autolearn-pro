@@ -403,13 +403,29 @@ def _read_manifest(domain_id):
 
 def export_pack(domain_id, out_path, executor_version="unknown", light=False):
     """Export a domain to a kpack zip. Returns a report dict. The source
-    domain is never modified. Default is a FULL package: the seed manifest
+    domain is never modified — when the domain dir exists the units and
+    manifest are read under the domain lock, so "never modified" means
+    only a pending, already-journaled transaction may be completed by
+    the roll-forward before the read. Default is a FULL package: the seed manifest
     and passed-test attestations travel with the units, so a receiving
     host can audit the import clean. With light=True only the three base
     files are written; the manifest then records every VALIDATED unit as
     unsupported, and import downgrades them (see import_pack)."""
-    units = _domain_units(domain_id)
-    manifest_src = _read_manifest(domain_id)
+    # The unit rows and manifest revision are read under the domain lock
+    # when the domain dir exists, so a pending transaction journal is
+    # rolled forward first and the exported pair is one consistent
+    # snapshot. "The source domain is never modified" means: only a
+    # pending, already-journaled transaction may be completed — export
+    # itself writes nothing to the domain. An absent domain dir is never
+    # created (a missing dir exports as an empty pack, as before).
+    dd = workspace_path(DOMAINS, identifier(domain_id, "domain id"))
+    if dd.exists():
+        with domain_txn(dd, base=BASE):
+            units = _domain_units(domain_id)
+            manifest_src = _read_manifest(domain_id)
+    else:
+        units = _domain_units(domain_id)
+        manifest_src = _read_manifest(domain_id)
     revocations = [{"knowledge_id": u.get("knowledge_id"),
                     "revoked_at": u.get("revoked_at"),
                     "reason": u.get("revoke_reason")}
@@ -965,8 +981,11 @@ def import_pack(path, target_domain, expected_revision=None):
     journal (.txn.json). Guaranteed now: concurrent commits/imports on
     the same domain serialize (no lost update between cooperating
     processes), and a crash mid-import leaves a journal the NEXT domain
-    operation rolls forward — the three files converge to either the
-    old or the new set, never a torn mix. Remaining bounds: flock is
+    operation rolls forward — for any reader that enters the domain
+    lock the three files converge to either the old or the new set,
+    never a torn mix; lock-free readers can still observe an
+    intermediate set (single files are rename-atomic only) until the
+    next domain_txn completes the roll-forward. Remaining bounds: flock is
     advisory (cooperating processes only; a hostile same-UID peer is
     not covered), and power-loss durability is limited to fsync of the
     files and their directories."""
@@ -1106,11 +1125,11 @@ def import_pack(path, target_domain, expected_revision=None):
         # Source-adapter hint: only ever a stock adapter name — a package
         # cannot steer adapter loading to arbitrary code (see
         # core.domain.load_adapter).
-        from core.domain import STOCK_DOMAIN_ADAPTERS
+        from core.domain import STOCK_DOMAIN_ADAPTERS, next_revision
         src_domain = manifest.get("domain_id")
         if src_domain in STOCK_DOMAIN_ADAPTERS:
             man.setdefault("adapter_from_domain", src_domain)
-        man["revision"] = man.get("revision", 0) + 1
+        man["revision"] = next_revision(man, final)
         man["version"] = man["revision"]
         man["updated_at"] = _now_iso()
         # Serialize ALL three outgoing documents before the first mkdir —

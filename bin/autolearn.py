@@ -90,7 +90,7 @@ from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          WorkspacePathError, identifier, workspace_path,
                          check_write_target, safe_lock, safe_mkdir,
                          safe_unlink, domain_txn, safe_stage_dir,
-                         import_staged_file)
+                         import_staged_file, atomic_write_many)
 
 
 def atomic_write(path, obj):
@@ -104,6 +104,19 @@ def append_jsonl(path, obj):
     """Locked single-record JSONL append with base=BASE enforced (same
     historical-name reasoning as atomic_write)."""
     return _io.append_jsonl(path, obj, base=BASE)
+
+
+def _manifest_json(man):
+    """Manifest serialization identical to atomic_write's (canonical
+    JSON, indent 2, sorted keys) — used when the manifest travels inside
+    a multi-file transaction instead of being written alone."""
+    return json.dumps(man, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _units_jsonl(units):
+    """knowledge.jsonl serialization identical to _write_domain_units /
+    the legacy atomic_write_text form."""
+    return "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n"
 
 
 from core import research_tools as _rt
@@ -837,7 +850,7 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
     # Preflight every managed leaf BEFORE the first write: a linked or
     # non-regular manifest / knowledge file / lock is refused here, not
     # written through. The domain dir itself is created by safe_lock.
-    for path in (mpath, kpath, d / ".lock"):
+    for path in (mpath, kpath, d / ".lock", d / ".txn.json"):
         check_write_target(path, base=BASE)
     with domain_txn(d, base=BASE):
         man = load_manifest(domain_id)
@@ -846,7 +859,6 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
                     "expected": expected_revision, "actual": man["revision"]}
         unit = dict(unit)
         unit["domain_id"] = domain_id
-        unit["revision"] = man["revision"] + 1
         unit["updated_at"] = now_iso()
         unit.setdefault("created_at", now_iso())
         unit.setdefault("zone", "CANDIDATE")
@@ -864,18 +876,43 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
                 unit["lineage_flags"] = [f"reprint group {k}: {len(v)} records counted once"
                                          for k, v in reps.items()]
         # idempotency: same knowledge_id already committed -> return existing, no duplicate row
+        existing_text = ""
+        rows = []
         if kpath.exists():
-            for ln in kpath.read_text(encoding="utf-8").splitlines():
-                if ln.strip():
-                    old = json.loads(ln)
-                    if old.get("knowledge_id") == unit.get("knowledge_id"):
-                        return {"ok": True, "duplicate": True, "revision": old.get("revision"),
-                                "knowledge_id": unit.get("knowledge_id"), "zone": old.get("zone")}
-        append_jsonl(kpath, unit)
-        man["revision"] += 1
-        man["version"] = man["revision"]
+            existing_text = kpath.read_text(encoding="utf-8")
+            rows = [json.loads(ln) for ln in existing_text.splitlines() if ln.strip()]
+        old = next((r for r in rows if r.get("knowledge_id") == unit.get("knowledge_id")), None)
+        if old is not None:
+            # Legacy torn state: a row revision above the manifest
+            # revision means a previous write was interrupted after the
+            # row landed but before the manifest caught up. Reconcile the
+            # manifest up to the highest committed row revision (over ALL
+            # rows) so a consumed revision is never re-issued.
+            row_revs = [r.get("revision") for r in rows
+                        if isinstance(r.get("revision"), int)]
+            maxrow = max(row_revs) if row_revs else 0
+            if maxrow > (man.get("revision") or 0):
+                man["revision"] = maxrow
+                man["version"] = man["revision"]
+                man["updated_at"] = now_iso()
+                atomic_write_many(d, {"manifest.json": _manifest_json(man)},
+                                  base=BASE)
+            return {"ok": True, "duplicate": True, "revision": old.get("revision"),
+                    "knowledge_id": unit.get("knowledge_id"), "zone": old.get("zone")}
+        rev = domain_api.next_revision(man, rows)
+        unit["revision"] = rev
+        man["revision"] = rev
+        man["version"] = rev
         man["updated_at"] = now_iso()
-        h = atomic_write(mpath, man)
+        new_line = json.dumps(unit, ensure_ascii=False, sort_keys=True) + "\n"
+        knowledge_text = existing_text
+        if knowledge_text and not knowledge_text.endswith("\n"):
+            knowledge_text += "\n"
+        knowledge_text += new_line
+        manifest_json = _manifest_json(man)
+        atomic_write_many(d, {"knowledge.jsonl": knowledge_text,
+                              "manifest.json": manifest_json}, base=BASE)
+        h = sha256_text(manifest_json)
         # readback verify
         lines = kpath.read_text(encoding="utf-8").strip().splitlines()
         last = json.loads(lines[-1])
@@ -1001,7 +1038,7 @@ def _link_passed_test_to_base(domain_id, item, result):
     d, _, kpath = domain_paths(domain_id)
     if not kpath.exists():
         return {"linked": False, "reason": f"domain file missing for {domain_id}"}
-    for path in (d / "manifest.json", kpath):
+    for path in (d / "manifest.json", kpath, d / ".txn.json"):
         check_write_target(path, base=BASE)
     with domain_txn(d, base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -1034,13 +1071,14 @@ def _link_passed_test_to_base(domain_id, item, result):
                 base.setdefault("tests", []).append(nt)
                 existing_norm.append(_norm(nt))
                 copied += 1
-        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n",
-                          base=BASE)
         man = load_manifest(domain_id)
-        man["revision"] = man.get("revision", 0) + 1
-        man["version"] = man["revision"]
+        rev = domain_api.next_revision(man, units)
+        man["revision"] = rev
+        man["version"] = rev
         man["updated_at"] = now_iso()
-        atomic_write(d / "manifest.json", man)
+        atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(units),
+                              "manifest.json": _manifest_json(man)},
+                          base=BASE)
         return {"linked": True, "test_id": tid, "base_id": base_kid,
                 "tests_copied": copied, "revision": man["revision"]}
 
@@ -1950,7 +1988,7 @@ def cmd_regress(args):
     verify are demoted to CANDIDATE with a recorded reason."""
     domain = args.domain
     d, mpath, kpath = domain_paths(domain)
-    for path in (mpath, kpath):
+    for path in (mpath, kpath, d / ".txn.json"):
         check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
@@ -1995,20 +2033,28 @@ def cmd_regress(args):
             report["results"].append(entry)
         if changed:
             manifest = load_json(mpath)
-            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
-            manifest["revision"] = manifest.get("revision", 0) + 1
-            atomic_write(mpath, manifest)
+            rev = domain_api.next_revision(manifest, units)
+            manifest["revision"] = rev
+            manifest["version"] = rev
+            manifest["updated_at"] = now_iso()
             report["manifest_revision"] = manifest["revision"]
-        report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
-                             "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
-                             "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
-        atomic_write(report_path, report)
+            report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
+                                 "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
+                                 "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
+            atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(units),
+                                  "manifest.json": _manifest_json(manifest),
+                                  report_path.name: _manifest_json(report)},
+                              base=BASE)
+        else:
+            report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
+                                 "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
+                                 "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
+            atomic_write(report_path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 def cmd_finalize(args):
-    run_dir, contract, ledger, ckpt = _load_run(args.run)
-    reason = classify_stop(run_dir, contract, ledger, ckpt)
+    run_dir = _run_dir(args.run)
     # RC1-D: SEGMENT_END is a pause, not a terminal verdict. The run
     # reports PAUSED (resumable), never TERMINATED, and the event stream
     # records a pause, never a "finalized" event. A live run (ACTIVE)
@@ -2020,6 +2066,11 @@ def cmd_finalize(args):
     # later standalone finalize on the resumed run does not re-report
     # SEGMENT_END; the stop_reason in the checkpoint keeps the record.
     with domain_txn(Path(run_dir), base=BASE):
+        # The run state is read and classified UNDER the lock: the
+        # verdict must be computed on the same checkpoint/ledger the
+        # transaction then mutates, not on a pre-lock snapshot.
+        run_dir, contract, ledger, ckpt = _load_run(args.run)
+        reason = classify_stop(run_dir, contract, ledger, ckpt)
         if reason == "SEGMENT_END":
             ckpt["state"] = "PAUSED"
             ckpt["stop_reason"] = reason
@@ -2078,47 +2129,15 @@ def cmd_promote(args):
     the old rule applies unchanged."""
     domain = args.domain
     d, mpath, kpath = domain_paths(domain)
+    # The .txn.json journal leaf is deliberately NOT preflighted here:
+    # refusal paths below must return their verdict even when the
+    # journal leaf is poisoned — the journal itself is verified by
+    # recover_txn / the managed-write layer when a transaction runs.
     for path in (mpath, kpath):
         check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
-    lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    target = None
-    for u in lines:
-        if u.get("knowledge_id") == args.knowledge_id:
-            target = u
-    if target is None:
-        print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
-        return 2
-    # Imported records are informational only: an imported unit can never
-    # be promoted directly. Validation must be re-earned locally with a
-    # fresh practice under this host's own adapter (RC1 hardening).
-    if "imported_from" in target:
-        print(json.dumps({"ok": False,
-                          "error": "promotion refused: imported units carry no trusted local "
-                                   "evidence; run a fresh practice step locally to build "
-                                   "independently validated evidence first",
-                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    if target.get("zone") == "VALIDATED":
-        print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 0
-    if target.get("zone") == "QUARANTINED":
-        print(json.dumps({"ok": False, "error": "promotion refused: unit is QUARANTINED",
-                          "reason": target.get("quarantine_reason"),
-                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    if target.get("zone") == "REVOKED":
-        print(json.dumps({"ok": False, "error": "promotion refused: unit is REVOKED",
-                          "reason": target.get("revoke_reason"),
-                          "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    passed = _passed_step_index()
-    seeds = _seed_index()
-    validated = [u for u in lines if u.get("zone") == "VALIDATED"
-                 and u.get("knowledge_id") != args.knowledge_id]
-    _adapter = _load_adapter(domain)
     # R7-B: kind-tagged evidence verdicts for the single-authoritative-norm
     # path. The file is read, never trusted blindly: check_admission (via
     # core/evidence.py) validates the verdicts' shape and the unit's
@@ -2132,54 +2151,44 @@ def cmd_promote(args):
             print(json.dumps({"ok": False, "error": "promotion refused: --evidence-verdicts file unreadable",
                               "problems": [str(e)], "knowledge_id": args.knowledge_id}, ensure_ascii=False))
             return 2
-    ok, problems, notes, ctype = immunity.check_admission(
-        target, validated, passed, _adapter, seeds, evidence_verdicts)
-    # Bound tests may predate a table change: rebuild from the latest passed
-    # step and re-check before refusing (R3 behaviour, kept).
-    if not ok and any("needs bound tests" in p or "does not re-derive" in p for p in problems):
-        rebuilt, _ = _rebuild_tests_from_steps(domain, target)
-        if rebuilt:
-            target["tests"] = rebuilt
-            ok, problems, notes, ctype = immunity.check_admission(
-                target, validated, passed, _adapter, seeds, evidence_verdicts)
-    if not ok:
-        if any("conflict with VALIDATED" in p for p in problems):
-            with domain_txn(d, base=BASE):
-                lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-                target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
-                if target is not None and target.get("zone") not in ("VALIDATED", "QUARANTINED", "REVOKED"):
-                    target["zone"] = "QUARANTINED"
-                    target["quarantined_at"] = now_iso()
-                    target["quarantine_reason"] = "; ".join(problems)[:500]
-                    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
+    adapter = _load_adapter(domain)
+    lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Pre-filter without the lock: a refusal, duplicate or non-conflict
+    # failure never reaches the transaction. An admission pass or a
+    # conflict MUST be re-decided on the in-lock content below — the
+    # rows evaluated here could have moved since this read.
+    decision = _promote_evaluate(domain, lines, args.knowledge_id,
+                                 adapter, evidence_verdicts)
+    if decision[0] in ("refuse", "duplicate"):
+        print(json.dumps(decision[1], ensure_ascii=False))
+        return 0 if decision[0] == "duplicate" else 2
+    with domain_txn(d, base=BASE):
+        # Re-read and re-evaluate under the lock: the admission verdict,
+        # the conflict set and the CAS revision are all decided on THIS
+        # content, and only this decision is acted on.
+        lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        decision = _promote_evaluate(domain, lines, args.knowledge_id,
+                                     adapter, evidence_verdicts)
+        if decision[0] == "duplicate":
+            print(json.dumps(decision[1], ensure_ascii=False))
+            return 0
+        if decision[0] == "refuse":
+            print(json.dumps(decision[1], ensure_ascii=False))
+            return 2
+        if decision[0] == "conflict":
+            _, problems, notes = decision
+            target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
+            if target is not None and target.get("zone") not in ("VALIDATED", "QUARANTINED", "REVOKED"):
+                target["zone"] = "QUARANTINED"
+                target["quarantined_at"] = now_iso()
+                target["quarantine_reason"] = "; ".join(problems)[:500]
+                atomic_write_text(kpath, _units_jsonl(lines), base=BASE)
             print(json.dumps({"ok": False, "error": "promotion refused: conflict detected; unit QUARANTINED",
                               "problems": problems, "notes": notes,
                               "knowledge_id": args.knowledge_id, "zone": "QUARANTINED"}, ensure_ascii=False))
             return 2
-        print(json.dumps({"ok": False, "error": "promotion refused", "problems": problems,
-                          "notes": notes, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-        return 2
-    manifest = load_json(DOMAINS / domain / "manifest.json")
-    if args.expected_revision is not None and manifest.get("revision") != args.expected_revision:
-        print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
-                          "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
-        return 2
-    with domain_txn(d, base=BASE):
-        # Re-read under the lock: the rows and revision checked above
-        # could have moved since the pre-check.
-        lines = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        target = next((u for u in lines if u.get("knowledge_id") == args.knowledge_id), None)
-        if target is None:
-            print(json.dumps({"ok": False, "error": f"unit not found: {args.knowledge_id}"}, ensure_ascii=False))
-            return 2
-        if target.get("zone") == "VALIDATED":
-            print(json.dumps({"ok": True, "duplicate": True, "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-            return 0
-        if target.get("zone") in ("QUARANTINED", "REVOKED"):
-            print(json.dumps({"ok": False, "error": f"promotion refused: unit is {target['zone']}",
-                              "knowledge_id": args.knowledge_id}, ensure_ascii=False))
-            return 2
-        manifest = load_json(DOMAINS / domain / "manifest.json")
+        _, target, ctype, notes, passed = decision
+        manifest = load_json(mpath)
         if args.expected_revision is not None and manifest.get("revision") != args.expected_revision:
             print(json.dumps({"ok": False, "error": "CAS conflict: manifest revision mismatch",
                               "expected": args.expected_revision, "actual": manifest.get("revision")}, ensure_ascii=False))
@@ -2205,13 +2214,75 @@ def cmd_promote(args):
                 target["evidence_verdicts"] = evidence_verdicts
         else:
             target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
-        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
-        manifest["revision"] = manifest.get("revision", 0) + 1
-        atomic_write(DOMAINS / domain / "manifest.json", manifest)
+        rev = domain_api.next_revision(manifest, lines)
+        manifest["revision"] = rev
+        manifest["version"] = rev
+        manifest["updated_at"] = now_iso()
+        atomic_write_many(d, {"knowledge.jsonl": _units_jsonl(lines),
+                              "manifest.json": _manifest_json(manifest)},
+                          base=BASE)
         print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
                           "claim_type": ctype, "notes": notes,
                           "revision": manifest["revision"], "evidence": passed.get(target["test_ids"][0].split(":", 1)[1]) if target.get("test_ids") else None}, ensure_ascii=False))
         return 0
+
+
+def _promote_evaluate(domain, lines, knowledge_id, adapter, evidence_verdicts):
+    """One promote-admission decision over a given knowledge row set.
+    Returns a decision tuple:
+      ("duplicate", out)  — already VALIDATED; print out, rc 0
+      ("refuse", out)     — refusal; print out, rc 2, nothing written
+      ("conflict", problems, notes) — admission failed on a VALIDATED
+                            conflict; caller quarantines the in-lock row
+      ("ok", target, ctype, notes, passed) — admitted; caller mutates
+                            the very `target` object inside `lines` and
+                            writes the row set it came from.
+    The SAME helper runs pre-lock (as a filter) and in-lock (as the
+    decision that is acted on), so a promote can never be gated on a
+    stale snapshot."""
+    target = next((u for u in lines if u.get("knowledge_id") == knowledge_id), None)
+    if target is None:
+        return ("refuse", {"ok": False, "error": f"unit not found: {knowledge_id}"})
+    # Imported records are informational only: an imported unit can never
+    # be promoted directly. Validation must be re-earned locally with a
+    # fresh practice under this host's own adapter (RC1 hardening).
+    if "imported_from" in target:
+        return ("refuse", {"ok": False,
+                           "error": "promotion refused: imported units carry no trusted local "
+                                    "evidence; run a fresh practice step locally to build "
+                                    "independently validated evidence first",
+                           "knowledge_id": knowledge_id})
+    if target.get("zone") == "VALIDATED":
+        return ("duplicate", {"ok": True, "duplicate": True, "knowledge_id": knowledge_id})
+    if target.get("zone") == "QUARANTINED":
+        return ("refuse", {"ok": False, "error": "promotion refused: unit is QUARANTINED",
+                           "reason": target.get("quarantine_reason"),
+                           "knowledge_id": knowledge_id})
+    if target.get("zone") == "REVOKED":
+        return ("refuse", {"ok": False, "error": "promotion refused: unit is REVOKED",
+                           "reason": target.get("revoke_reason"),
+                           "knowledge_id": knowledge_id})
+    passed = _passed_step_index()
+    seeds = _seed_index()
+    validated = [u for u in lines if u.get("zone") == "VALIDATED"
+                 and u.get("knowledge_id") != knowledge_id]
+    ok, problems, notes, ctype = immunity.check_admission(
+        target, validated, passed, adapter, seeds, evidence_verdicts)
+    # Bound tests may predate a table change: rebuild from the latest passed
+    # step and re-check before refusing (R3 behaviour, kept).
+    if not ok and any("needs bound tests" in p or "does not re-derive" in p for p in problems):
+        rebuilt, _ = _rebuild_tests_from_steps(domain, target)
+        if rebuilt:
+            target["tests"] = rebuilt
+            ok, problems, notes, ctype = immunity.check_admission(
+                target, validated, passed, adapter, seeds, evidence_verdicts)
+    if not ok:
+        if any("conflict with VALIDATED" in p for p in problems):
+            return ("conflict", problems, notes)
+        return ("refuse", {"ok": False, "error": "promotion refused",
+                           "problems": problems, "notes": notes,
+                           "knowledge_id": knowledge_id})
+    return ("ok", target, ctype, notes, passed)
 
 def _load_domain_units(domain):
     _, _, kpath = domain_paths(domain)
@@ -2275,7 +2346,7 @@ def cmd_revoke(args):
     workspace_path(ddir, "knowledge.jsonl")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     report_path = workspace_path(ddir, f"revoke-{kid}-{stamp}.json")
-    for path in (report_path, mpath, ddir / "knowledge.jsonl"):
+    for path in (report_path, mpath, ddir / "knowledge.jsonl", ddir / ".txn.json"):
         check_write_target(path, base=BASE)
     kpath, units = _load_domain_units(domain)
     if kpath is None:
@@ -2342,9 +2413,28 @@ def cmd_revoke(args):
                 u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
                 demoted.append(d["knowledge_id"])
         manifest = load_json(mpath)
-        _write_domain_units(kpath, units)
-        manifest["revision"] = manifest.get("revision", 0) + 1
-        atomic_write(mpath, manifest)
+        rev = domain_api.next_revision(manifest, units)
+        manifest["revision"] = rev
+        manifest["version"] = rev
+        manifest["updated_at"] = now_iso()
+        # The revoke lands atomically: rows, manifest and the report
+        # (with a pending regress summary — the regress child can only
+        # run AFTER this lock is released, it takes the same lock) are
+        # one transaction. A crash leaves a journal the next domain op
+        # rolls forward; the report then still carries
+        # "status": "regress_pending" so the missing regress summary is
+        # visible, never silently absent.
+        report = {"domain": domain, "knowledge_id": kid, "revoked_at": now_iso(),
+                  "reason": args.reason or "revoked",
+                  "dependents_found": dependents, "dependents_demoted": demoted,
+                  "packages_listing_unit": packages,
+                  "regress_summary_after_revoke": {"status": "pending"},
+                  "status": "regress_pending",
+                  "manifest_revision": manifest["revision"]}
+        atomic_write_many(ddir, {"knowledge.jsonl": _units_jsonl(units),
+                                 "manifest.json": _manifest_json(manifest),
+                                 report_path.name: _manifest_json(report)},
+                          base=BASE)
     # run regress for real and record its summary in the report
     reg = subprocess.run(_child_argv("regress", "--domain", domain),
                          capture_output=True, text=True, timeout=120)
@@ -2352,12 +2442,8 @@ def cmd_revoke(args):
         reg_summary = json.loads(reg.stdout).get("summary")
     except Exception:
         reg_summary = {"error": (reg.stderr or reg.stdout)[-300:]}
-    report = {"domain": domain, "knowledge_id": kid, "revoked_at": now_iso(),
-              "reason": args.reason or "revoked",
-              "dependents_found": dependents, "dependents_demoted": demoted,
-              "packages_listing_unit": packages,
-              "regress_summary_after_revoke": reg_summary,
-              "manifest_revision": manifest["revision"]}
+    report["regress_summary_after_revoke"] = reg_summary
+    report["status"] = "complete"
     atomic_write(report_path, report)
     print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
     return 0
@@ -2434,17 +2520,24 @@ def cmd_apply(args):
     Reads minimal relevant VALIDATED units only; CANDIDATE units are shown
     as candidates, never as verified fact. No matching unit -> native assist
     with an explicit boundary note."""
-    _, _, kpath = domain_paths(args.domain)
+    d, _, kpath = domain_paths(args.domain)
     units = []
-    if kpath.exists():
-        for ln in kpath.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                u = json.loads(ln)
-                if u.get("zone") == "VALIDATED":
-                    hay = (u.get("claim", "") + " " + " ".join(u.get("prerequisites", []))).lower()
-                    if any(t.lower() in hay for t in args.terms):
-                        units.append(u)
-    man = load_manifest(args.domain)
+    man = {"domain_id": args.domain, "status": "CANDIDATE", "revision": 0}
+    if d.exists():
+        # Read under the domain lock so a pending .txn.json journal is
+        # rolled forward first and the matched set + manifest revision
+        # are one consistent snapshot (the lock also creates no files
+        # beyond .lock inside an already-existing domain dir).
+        with domain_txn(d, base=BASE):
+            if kpath.exists():
+                for ln in kpath.read_text(encoding="utf-8").splitlines():
+                    if ln.strip():
+                        u = json.loads(ln)
+                        if u.get("zone") == "VALIDATED":
+                            hay = (u.get("claim", "") + " " + " ".join(u.get("prerequisites", []))).lower()
+                            if any(t.lower() in hay for t in args.terms):
+                                units.append(u)
+            man = load_manifest(args.domain)
     print(json.dumps({"domain": args.domain, "package_status": man["status"],
                       "revision": man["revision"], "matched_validated": units,
                       "note": "no match" if not units else "apply with cited evidence and stated uncertainty; candidate-zone knowledge was not used",

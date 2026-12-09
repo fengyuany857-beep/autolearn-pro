@@ -25,7 +25,9 @@ domain's flock with a single-file journal. A crash mid-transaction
 leaves a .txn.json journal that the NEXT domain operation rolls
 forward before doing its own work, so the file set converges to the
 complete transaction instead of staying torn. The lock is advisory:
-it serializes cooperating processes only.
+it serializes cooperating processes and threads — re-entrancy is
+thread-bound (only the thread holding the transaction may re-enter or
+run atomic_write_many; any other thread blocks on the flock).
 """
 import errno
 import hashlib
@@ -35,6 +37,7 @@ import re
 import secrets
 import stat
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -391,7 +394,7 @@ def append_jsonl(path, obj, *, base=None):
 
 # ---------------------------------------------------------------- domain transactions
 _TXN_JOURNAL = ".txn.json"
-_TXN_LEAF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_TXN_LEAF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
 _TXN_STATE = {}
 
 
@@ -446,21 +449,23 @@ def recover_txn(dir, *, base=None):
 def domain_txn(domain_dir, *, base):
     """Exclusive domain transaction: flock on <domain_dir>/.lock plus
     roll-forward recovery of a pending journal left by a crashed
-    transaction. Re-entrant within one process (a nested acquisition on
-    the same dir is a no-op — a second flock on a second fd in the same
-    process would deadlock); processes are serialized by the advisory
-    lock."""
+    transaction. Re-entrant ONLY for the thread that holds the
+    transaction (a nested acquisition on the same dir by that thread is
+    a no-op — a second flock on a second fd would self-deadlock); any
+    other thread or process takes its own flock and waits, so
+    cooperating threads and processes are serialized."""
     key = str(_absolute(domain_dir))
-    depth = _TXN_STATE.get(key, 0)
-    if depth:
-        _TXN_STATE[key] = depth + 1
+    me = threading.get_ident()
+    held = _TXN_STATE.get(key)
+    if held is not None and held[0] == me:
+        _TXN_STATE[key] = (me, held[1] + 1)
         try:
             yield
         finally:
-            _TXN_STATE[key] = depth
+            _TXN_STATE[key] = (me, held[1])
         return
     with safe_lock(Path(domain_dir) / ".lock", base=base):
-        _TXN_STATE[key] = 1
+        _TXN_STATE[key] = (me, 1)
         try:
             recover_txn(domain_dir, base=base)
             yield
@@ -477,7 +482,8 @@ def atomic_write_many(dir, entries, *, base):
     the next domain_txn rolls it forward."""
     dir = Path(dir)
     key = str(_absolute(dir))
-    if not _TXN_STATE.get(key):
+    held = _TXN_STATE.get(key)
+    if held is None or held[0] != threading.get_ident():
         raise WorkspacePathError(
             f"atomic_write_many outside domain_txn: {dir}")
     items = []

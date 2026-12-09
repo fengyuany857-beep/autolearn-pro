@@ -205,6 +205,12 @@ def claim_keywords(adapter):
     return None
 
 
+def next_revision(manifest, units):
+    """Next manifest revision: strictly above both the manifest revision and every row revision, so a torn legacy state (row revision > manifest) never re-issues a consumed revision."""
+    rows = [u.get("revision") for u in units if isinstance(u.get("revision"), int)]
+    return max([manifest.get("revision", 0) or 0] + rows) + 1
+
+
 def rebuild_test_from_step(adapter, unit, item, result):
     """Adapter hook for legacy test rebuild. Returns (tests, problems) or
     (None, [reason]) when the adapter cannot rebuild from this step."""
