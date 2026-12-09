@@ -20,12 +20,12 @@ the literal string "first-run" in refusal output, and state-file fields):
   else is invalid. Interactive (TTY stdin): re-ask up to 3 times, then
   exit 2 with state unchanged. Non-interactive: invalid answer exits 2
   immediately with state unchanged.
-- "yes": installs ONLY deps shown + authorised, each verified by a real
-  functional probe; then initialized=true, decision=yes.
+- "yes": installs nothing (manual-only); after required local checks,
+  initialized=true, decision=yes.
 - "no": installs nothing, initialized=true, decision=no; only
   already-satisfied functions work; a mode whose forced dep is missing
   is refused with exit 2 naming the dep.
-- install/verify failure: initialized stays false, failure recorded,
+- required check failure: initialized stays false, failure recorded,
   gate stays locked, retry allowed, no half-initialised state.
 - state file carries `workspace` = absolute workspace path; a copied
   state file whose workspace does not match the current BASE is void.
@@ -39,18 +39,14 @@ Environment notes (recorded 2026-12-08 at authoring):
 - system python has requests 2.31.0 / PyYAML / numpy; pdftotext,
   ffmpeg/ffprobe present system-wide; yt-dlp exists ONLY at
   ~/workspace/tools/yt-venv/bin/yt-dlp (real HOME) — absent in a clean
-  HOME, which is what makes the video-ingest probe in test_s04 and the
-  install-failure probe in test_s05 exercisable.
+  HOME, which is what makes the video-ingest probe in test_s04 exercisable.
 - PyPI is reachable from this VM (egress proxy env must be preserved
-  in the child env — _env() copies os.environ, it does not rebuild it).
+  for the live requests probe).
 
 Coordinator rulings applied (RC1-GATE-PROGRESS.md 2026-12-08 17:06):
-- G1 (test_s05): the gate honours AUTOLEARN_DEPENDENCIES_JSON to
-  override the dependency-manifest path (test-only; only changes which
-  dependencies are listed, never bypasses gate/authorisation/verify).
-  S5 uses a test manifest (v1 + one fictional pip-installable item
-  gate-probe-fictional) + a dead PIP_INDEX_URL to trigger a real
-  install failure. No "simulate failure" flag exists or is used.
+- S5 (post-hardening): first-run is manual-only and ignores
+  AUTOLEARN_DEPENDENCIES_JSON. An actual required persistence check
+  failure exercises the failed state and retry.
 - G2 (test_s01): the runtime entry `autolearn first-run` is
   authoritative; `bootstrap --first-run` must run the same
   core/firstrun.py flow (same questions, same state file, same exit
@@ -98,6 +94,15 @@ TMPROOT.mkdir(parents=True, exist_ok=True)
 
 STATE_REL = Path(".autolearn") / "first-run.json"
 CALL_TIMEOUT = 300  # single CLI invocation cap (installs may hit PyPI)
+
+# Dead egress proxy: simulates requests being unreachable for the live
+# probe. NO_PROXY/no_proxy are emptied so an ambient proxy bypass list
+# can never route the probe around the dead address.
+_DEAD_PROXY = dict.fromkeys(
+    ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"),
+    "http://127.0.0.1:9",
+)
+_DEAD_PROXY.update(NO_PROXY="", no_proxy="")
 
 
 def _tmpdir(prefix):
@@ -528,13 +533,9 @@ def test_s04_refuse_install():
         # `requests` is required for the network loop; simulate its
         # absence by pointing the egress proxy at a dead address (a real
         # functional condition — the live GET then fails on every target).
-        dead_proxy = {"HTTP_PROXY": "http://127.0.0.1:9",
-                      "HTTPS_PROXY": "http://127.0.0.1:9",
-                      "http_proxy": "http://127.0.0.1:9",
-                      "https_proxy": "http://127.0.0.1:9"}
         for cmd in (["run-loop", "--run", "GATE-PROBE-RUN"],
                     ["step", "--run", "GATE-PROBE-RUN"]):
-            rr = _run(cmd, ws, home, extra_env=dead_proxy)
+            rr = _run(cmd, ws, home, extra_env=_DEAD_PROXY)
             assert rr.returncode == 2 and "requests" in _out(rr).lower(), (
                 f"{cmd[0]} with missing required dep requests must exit 2 "
                 f"naming requests, got rc={rr.returncode}: "
@@ -543,14 +544,14 @@ def test_s04_refuse_install():
         # yt-dlp (optional) but for requests (required).
         rv = _run(["ingest", "--seed-id", "s04-vid-dead", "--kind", "video",
                    "--source", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
-                  ws, home, extra_env=dead_proxy)
+                  ws, home, extra_env=_DEAD_PROXY)
         assert rv.returncode == 2 and "requests" in _out(rv).lower(), (
             f"video ingest with missing required dep requests must exit 2 "
             f"naming requests, got rc={rv.returncode}: {_out(rv)[:600]!r}")
         # Local ingest needs no network dep and still works.
         ok2 = _run(["ingest", "--seed-id", "s04-seed-dead", "--kind",
                     "local", "--source", str(seed)], ws, home,
-                   extra_env=dead_proxy)
+                   extra_env=_DEAD_PROXY)
         assert ok2.returncode == 0, (
             f"local ingest must work even with a dead proxy, got rc="
             f"{ok2.returncode}: {_out(ok2)[:400]!r}")
@@ -558,111 +559,147 @@ def test_s04_refuse_install():
 
 # ---------------------------------------------------------------- scenario 5
 def test_s05_install_failure():
-    """S5 安装失败（裁决 G1）：用 AUTOLEARN_DEPENDENCIES_JSON 覆盖清单
-    （manifest v1 + 一个虚构的可 pip 安装项 gate-probe-fictional）并把
-    PIP_INDEX_URL 指死地址；回答 是 后须真实尝试安装并失败，状态保持
-    initialized=false、记录失败、功能继续锁定；覆盖不得绕过门禁（无效
-    回答仍 exit 2、状态不变）；随后回答 否 可重试且不留半初始化状态
-    （installed 空、decision 不为 yes、未装出残缺的 yt-dlp）。"""
-    with _fresh_env_pair("s05-") as (ws, home):
-        # Test manifest (G1): manifest v1 + one fictional pip-installable
-        # item. It is optional so it cannot trip the yes-path's
-        # missing-required pre-check; it is installable by its pip install
-        # method, so a yes-answer must really attempt it (and fail: the
-        # package does not exist and the index is dead).
-        base = json.loads(MANIFEST.read_text(encoding="utf-8"))
-        fictional = {
-            "id": "gate-probe-fictional",
-            "name": "gate probe fictional package (C-group S5 test-only)",
-            "category": "optional",
-            "purpose": "Test-only probe: a pip-installable component that does not exist, so a yes-answer must attempt a real install and fail.",
-            "source": "PyPI (nonexistent package gate-probe-fictional-xyz)",
-            "version_constraint": "any",
-            "install": "pip install --user gate-probe-fictional-xyz",
-            "alternative": "None (test-only).",
-            "permissions": "None.",
-            "verify_probe": "pip show gate-probe-fictional-xyz (expected to fail: package does not exist)",
-            "evidence": "RC1-GATE ruling G1 test hook: AUTOLEARN_DEPENDENCIES_JSON override; test-only, never shipped.",
-        }
-        base["dependencies"] = list(base.get("dependencies", [])) \
-            + [fictional]
-        test_manifest = Path(ws) / "test-dependencies.json"
-        test_manifest.write_text(
-            json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
+    """S5 加固后首次启动行为（df4845c 后纯手动策略）：
+    AUTOLEARN_DEPENDENCIES_JSON 覆盖口子与全部自动安装已移除，
+    find_manifest 只认工作区自带副本或随附 dependencies.json，
+    所有依赖一律手动安装（_is_pip_installable 恒为 False）。
+    验证：
+    1) 传入 AUTOLEARN_DEPENDENCIES_JSON 不会生效，无效回答仍 exit 2 且状态不变；
+    2) 回答 是 后什么都不装（installed 空、不生成 yt-dlp）、展示手动指引、
+       状态 initialized=true / decision=yes / failed_attempts=[]；
+    3) 回答 否 同样什么都不装（installed 空、initialized=true / decision=no）；
+    4) 是 路径在必需检查失败时保持 initialized=false、记录 failed_attempts、
+       门禁继续锁定，修复后可重试完成；
+    5) 缺 REQUIRED 依赖（死代理模拟 requests 失败）仍硬拒绝 run-loop / step
+       （exit 2、点名 requests）。"""
+    # 1 & 2: AUTOLEARN_DEPENDENCIES_JSON ignored, invalid answer refused,
+    # yes-path installs nothing and displays manual-only instructions.
+    with _fresh_env_pair("s05-yes-") as (ws, home):
+        ignored_manifest = Path(ws) / "ignored-override-dependencies.json"
+        ignored_manifest.write_text('{"dependencies": []}', encoding="utf-8")
+        override_env = {"AUTOLEARN_DEPENDENCIES_JSON": str(ignored_manifest)}
 
-        tools = Path(home) / "workspace" / "tools"
-        tools.mkdir(parents=True)
-        os.chmod(tools, 0o555)  # read-only install root (second lever)
-        sabotage = {"AUTOLEARN_DEPENDENCIES_JSON": str(test_manifest),
-                    "PIP_INDEX_URL": "http://127.0.0.1:9/simple/",
-                    "PIP_NO_CACHE_DIR": "1"}
-        try:
-            r = _run(["first-run"], ws, home, input_text="是\n",
-                     extra_env=sabotage)
-        finally:
-            os.chmod(tools, 0o755)
-        # G1 hook honoured: the display must name the override manifest.
-        assert str(test_manifest) in _out(r), (
-            f"G1 hook not honoured: first-run must read the override "
-            f"manifest {test_manifest}, output shows: {_out(r)[:500]!r}")
-        # Guard against a vacuous pass: argparse "invalid choice" means the
-        # gate itself is absent, not that an install failed.
-        assert "invalid choice" not in _out(r), (
-            f"first-run command itself is missing (gate not implemented): "
-            f"{_out(r)[:300]!r}")
-        s = _state(ws)
-        assert r.returncode != 0, (
-            f"first-run with failing installs must not exit 0, got rc="
-            f"{r.returncode}: {_out(r)[:600]!r}")
-        assert s is not None and s.get("initialized") is False, (
-            f"failed install must keep initialized=false: {s!r}")
-        assert (s.get("failed_attempts") or []), (
-            f"failed install must record failed_attempts: {s!r}")
-        assert s.get("decision") in (None, "no"), (
-            f"failed install must not record decision=yes: {s!r}")
-        assert (s.get("installed") or []) == [], (
-            f"failed install must leave no half-installed items: {s!r}")
-        # The failure must be a REAL install/verify failure, for the
-        # fictional item or for yt-dlp (both are missing + installable
-        # under the dead index); record which one actually failed.
-        failed_ids = {f.get("component")
-                      for f in s.get("failed_attempts", [])}
-        assert failed_ids & {"gate-probe-fictional", "yt-dlp"}, (
-            f"failed_attempts must name a component whose install was "
-            f"really attempted, got {sorted(failed_ids)!r}: {s!r}")
-        ytdlp = tools / "yt-venv" / "bin" / "yt-dlp"
-        assert not ytdlp.exists(), "failed install must not leave a yt-dlp binary"
-
-        # The override must not bypass the gate: an invalid answer under
-        # the same override still exits 2 with state unchanged.
         bad = _run(["first-run"], ws, home, input_text="maybe\n",
-                   extra_env=sabotage)
+                   extra_env=override_env)
         assert bad.returncode == 2, (
-            f"invalid answer under the manifest override must exit 2, got "
-            f"rc={bad.returncode}: {_out(bad)[:400]!r}")
-        assert _state(ws) is not None \
-            and _state(ws).get("initialized") is False, (
-            f"invalid answer must leave the failed state unchanged: "
-            f"{_state(ws)!r}")
+            f"invalid answer must exit 2, got rc={bad.returncode}: "
+            f"{_out(bad)[:400]!r}")
+        assert "无效回答（非交互式）" in _out(bad), _out(bad)
+        assert not (ws / STATE_REL).exists(), "invalid answer created state"
 
-        # Gate stays locked.
         seed = _local_seed_file(ws)
-        g = _run(["ingest", "--seed-id", "s05-seed", "--kind", "local",
-                  "--source", str(seed)], ws, home)
-        assert _gate_refused(g), (
-            f"ingest must still be gate-refused after failed install, got "
-            f"rc={g.returncode}: {_out(g)[:400]!r}")
+        g0 = _run(["ingest", "--seed-id", "s05-pre", "--kind", "local",
+                   "--source", str(seed)], ws, home)
+        assert _gate_refused(g0), (
+            f"ingest must stay gate-refused after invalid answer, got "
+            f"rc={g0.returncode}: {_out(g0)[:400]!r}")
 
-        # Retryable under the same override env: answer 否 now completes
-        # cleanly (no half-state blocks it).
-        r2 = _run(["first-run"], ws, home, input_text="否\n",
-                  extra_env=sabotage)
+        r = _run(["first-run"], ws, home, input_text="是\n",
+                 extra_env=override_env)
+        assert r.returncode == 0, (
+            f"hardened manual-only first-run with 是 must exit 0, got rc="
+            f"{r.returncode}: {_out(r)[:800]!r}")
+        out = _out(r)
+        assert str(ignored_manifest) not in out, (
+            f"AUTOLEARN_DEPENDENCIES_JSON must be ignored, output named "
+            f"{ignored_manifest}: {out[:500]!r}")
+        assert "install (manual only, never automatic):" in out, out[:800]
+        s = _state(ws)
+        assert s is not None and s.get("initialized") is True \
+            and s.get("decision") == "yes", f"bad yes state: {s!r}"
+        assert s.get("installed") == [], (
+            f"hardened yes-path must install nothing: {s!r}")
+        assert s.get("failed_attempts") == [], (
+            f"clean yes-path must record no failures: {s!r}")
+        rec = s.get("receipt") or {}
+        assert rec.get("manifest_path") == str(MANIFEST), (
+            f"receipt must bind to the real manifest, not the ignored env "
+            f"override: {rec!r}")
+        assert rec.get("install_plan") == [], (
+            f"manual-only install_plan must be empty: {rec!r}")
+        ytdlp = Path(home) / "workspace" / "tools" / "yt-venv" / "bin" / "yt-dlp"
+        assert not ytdlp.exists(), "hardened yes-path must not install yt-dlp"
+
+        for cmd in (["run-loop", "--run", "GATE-PROBE-RUN"],
+                    ["step", "--run", "GATE-PROBE-RUN"]):
+            rr = _run(cmd, ws, home, extra_env=_DEAD_PROXY)
+            assert rr.returncode == 2 and "requests" in _out(rr).lower(), (
+                f"{cmd[0]} with missing required dep requests must exit 2 "
+                f"naming requests (yes-init), got rc={rr.returncode}: "
+                f"{_out(rr)[:600]!r}")
+
+    # 3: no-path also installs nothing; missing REQUIRED dep still refuses.
+    with _fresh_env_pair("s05-no-") as (ws, home):
+        rno = _run(["first-run"], ws, home, input_text="否\n")
+        assert rno.returncode == 0, (
+            f"first-run with 否 must exit 0, got rc={rno.returncode}: "
+            f"{_out(rno)[:600]!r}")
+        sno = _state(ws)
+        assert sno is not None and sno.get("initialized") is True \
+            and sno.get("decision") == "no", f"bad no state: {sno!r}"
+        assert sno.get("installed") == [], (
+            f"decision=no must install nothing: {sno!r}")
+        assert sno.get("failed_attempts") == [], (
+            f"clean no-path must record no failures: {sno!r}")
+        ytdlp = Path(home) / "workspace" / "tools" / "yt-venv" / "bin" / "yt-dlp"
+        assert not ytdlp.exists(), "decision=no must not install yt-dlp"
+
+        for cmd in (["run-loop", "--run", "GATE-PROBE-RUN"],
+                    ["step", "--run", "GATE-PROBE-RUN"]):
+            rr = _run(cmd, ws, home, extra_env=_DEAD_PROXY)
+            assert rr.returncode == 2 and "requests" in _out(rr).lower(), (
+                f"{cmd[0]} with missing required dep requests must exit 2 "
+                f"naming requests (no-init), got rc={rr.returncode}: "
+                f"{_out(rr)[:600]!r}")
+
+    # 4: yes-path required-check failure keeps initialized=false, records
+    # failed_attempts, keeps gate locked, and allows clean retry after fix.
+    with _fresh_env_pair("s05-fail-") as (ws, home):
+        bad_runs = Path(ws) / "runs"
+        bad_runs.symlink_to(home)
+        rf = _run(["first-run"], ws, home, input_text="是\n")
+        assert rf.returncode == 2, (
+            f"yes-path with failing required check must exit 2, got rc="
+            f"{rf.returncode}: {_out(rf)[:600]!r}")
+        sf = _state(ws)
+        assert sf is not None and sf.get("initialized") is False, (
+            f"failed yes-path must keep initialized=false: {sf!r}")
+        assert sf.get("decision") is None, (
+            f"failed yes-path must not record decision=yes: {sf!r}")
+        assert sf.get("installed") == [], (
+            f"failed yes-path must record installed=[]: {sf!r}")
+        # The runs/ symlink makes doctor's persistence probe fail at
+        # detection (before its write), so workspace-writable is a
+        # detect-stage failure, not a verify-stage one.
+        failures = sf["failed_attempts"]
+        assert any(f.get("component") == "workspace-writable"
+                   and f.get("stage") == "detect" for f in failures), (
+            f"expected a required persistence detection failure: {failures!r}")
+        state_before = (ws / STATE_REL).read_bytes()
+        bad = _run(["first-run"], ws, home, input_text="maybe\n")
+        assert bad.returncode == 2 and "无效回答（非交互式）" in _out(bad), _out(bad)
+        assert (ws / STATE_REL).read_bytes() == state_before, (
+            "invalid answer changed the failed initialization record")
+
+        seed = _local_seed_file(ws)
+        gf = _run(["ingest", "--seed-id", "s05-locked", "--kind", "local",
+                   "--source", str(seed)], ws, home)
+        assert _gate_refused(gf), (
+            f"ingest must stay gate-refused after failed yes-path, got "
+            f"rc={gf.returncode}: {_out(gf)[:400]!r}")
+
+        bad_runs.unlink()
+        r2 = _run(["first-run"], ws, home, input_text="否\n")
         assert r2.returncode == 0, (
-            f"retry with 否 must complete, got rc={r2.returncode}: "
-            f"{_out(r2)[:600]!r}")
+            f"retry with 否 after fixing cause must complete, got rc="
+            f"{r2.returncode}: {_out(r2)[:600]!r}")
         s2 = _state(ws)
-        assert s2.get("initialized") is True and s2.get("decision") == "no", (
-            f"bad state after retry: {s2!r}")
+        assert s2 is not None and s2.get("initialized") is True \
+            and s2.get("decision") == "no", f"bad state after retry: {s2!r}"
+        assert s2.get("installed") == [], (
+            f"retry with 否 must install nothing: {s2!r}")
+        assert s2.get("failed_attempts") == failures, (
+            f"retry must preserve prior failed_attempts: {s2!r}")
 
 
 # ---------------------------------------------------------------- scenario 6

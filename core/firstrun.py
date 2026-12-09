@@ -22,7 +22,8 @@ Reuse (no rebuilt probing体系):
 - Host capability detection reuses `bin/doctor.py` (run as a
   subprocess, --no-live --json); doctor itself reuses
   `core/hostcap.snapshot()` verbatim for its hostcap probe. This
-  module never re-implements a probe.
+  module keeps initialization offline; the locked-command gate has
+  a separate live check for network modes.
 - The component catalogue (name, category, source, purpose,
   permissions, install method, verify probe) is read from
   `dependencies.json` (manifest v1) as DESCRIPTIVE METADATA ONLY —
@@ -61,12 +62,12 @@ unchanged, never guessed.
 
 "Yes" path: install NOTHING (nothing is installable); record the
 decision with installed=[] against the displayed manual-only scope.
-Required components are still live-verified (a real GET for
-requests, the cheap functional re-checks) — a workspace whose
-required environment is broken does not initialize. If ANY required
-verification fails, the run is blocked: initialized stays false, the
-failure is recorded in failed_attempts, exit 2, the gate stays
-locked, and the user may retry.
+Required components are checked locally at initialization; the live
+requests check happens at dispatch for commands that need the network.
+A workspace whose required environment is broken does not initialize.
+If any required verification fails, the run is blocked: initialized
+stays false, the failure is recorded in failed_attempts, exit 2, the
+gate stays locked, and the user may retry.
 
 "No" path: install nothing; write initialized=true, decision=no.
 Only functions whose dependencies the existing environment already
@@ -214,6 +215,8 @@ PROBE_MAP = {
 # measured separately by import at detection.)
 REQUIRED_PROBE_IDS = {"python_version", "fcntl_import", "persistence",
                       "knowledge_persist", "requests_fetch"}
+
+_NETWORK_COMMANDS = frozenset({"run-loop", "step", "expand"})
 
 _STR = {
     "zh": {
@@ -392,8 +395,7 @@ def detect_missing(manifest, doctor_report):
         dep_id = dep.get("id")
         status = _probe_status(probes, hostcap, dep_id)
         # requests is skipped by a --no-live doctor run: measure it by
-        # import here (detection trigger only; functional live checks
-        # belong to doctor and the web commands, never to this gate).
+        # import here; the live check runs only at network command dispatch.
         if dep_id == "requests" and status == "unknown":
             status = "present" if _import_ok("requests") else "missing"
         installable = _is_pip_installable(dep)
@@ -487,25 +489,48 @@ def _fast_required_check(workspace=None, *, probe_writes=True):
     return missing
 
 
+def _verify_requests_live():
+    """Functional probe, mirroring doctor:requests_fetch: a real GET
+    of a public page expecting HTTP 200 (and 'Example Domain' for
+    example.com). Import success alone never counts.
+
+    Tries example.com, then pypi.org, then wikipedia.org, and passes on
+    the first success; fails only when all three fail."""
+    targets = [("https://example.com", "Example Domain"),
+               ("https://pypi.org/", None),
+               ("https://en.wikipedia.org/wiki/Main_Page", None)]
+    details = []
+    for url, needle in targets:
+        try:
+            import requests
+            r = requests.get(url, timeout=15,
+                             headers={"User-Agent": "AutoLearn-Pro-firstrun/1.0"})
+            if r.status_code == 200 and (needle is None or needle in r.text):
+                return True, f"HTTP {r.status_code} {url}"
+            details.append(f"{url}: HTTP {r.status_code}")
+        except Exception as e:
+            details.append(f"{url}: {type(e).__name__}: {str(e)[:120]}")
+    return False, "live GET failed on all targets: " + "; ".join(details)
+
+
 def _command_extra_missing(cmd, args):
-    """Per-command forced dependencies for a decision=no workspace.
-    Returns a list of missing manifest ids (empty when satisfied).
+    """Per-command forced dependencies checked at the locked-command
+    gate. Returns a list of missing manifest ids (empty when satisfied).
     Coordinator ruling G3: only a missing REQUIRED dependency
     hard-refuses its mode. yt-dlp is OPTIONAL: video ingest keeps
     the r9 UNREAD degradation (rc 0, coverage UNREAD, names yt-dlp)
-    and is never gate-refused for a missing yt-dlp. Only an actual
-    `ingest --kind web|video` additionally needs the requests package
-    present — checked LOCALLY by import (no remote request from the
-    gate; the ingest itself reports a fetch failure as UNREAD).
-    Paper/audio/local ingest and the run loop are NOT gated on
-    optional tools: the executor degrades those to explicit UNREAD
-    records by design (RC1-F)."""
-    missing = []
-    if cmd == "ingest" and args is not None:
-        kind = getattr(args, "kind", None)
-        if kind in ("web", "video") and not _import_ok("requests"):
-            missing.append("requests")
-    return missing
+    and is never gate-refused for a missing yt-dlp. Web/video ingest
+    and the research loop (run-loop/step/expand) need live requests;
+    when the live requests check fails on every target, they are
+    refused naming requests before looking up the run. Paper/audio/
+    local ingest is NOT gated on optional tools: the executor degrades
+    those to explicit UNREAD records by design (RC1-F)."""
+    if cmd in _NETWORK_COMMANDS or (
+            cmd == "ingest" and getattr(args, "kind", None) in ("web", "video")):
+        ok, _ = _verify_requests_live()
+        if not ok:
+            return ["requests"]
+    return []
 
 
 # ---------------------------------------------------------------- language
@@ -671,9 +696,8 @@ def run_first_run(workspace=None, executor_version="UNKNOWN", lang=None,
     # The question is asked FIRST, always — even when nothing is
     # missing. Auto-completing as yes when the environment already
     # satisfies everything would silently ignore a 否 answer and would
-    # accept invalid answers without ever asking. The yes-path below
-    # still live-verifies requests (detection could not measure it)
-    # and still records installed=[] when nothing was installed.
+    # accept invalid answers without ever asking. The yes-path runs
+    # local required checks and records installed=[].
     # (A missing required, non-installable component blocks only the
     # yes-path, checked after the answer; it never blocks 否.)
     stdout.write(s["question"] + " ")
@@ -851,7 +875,7 @@ def gate_check(cmd, args=None, workspace=None):
                    "decision no longer authorizes current conditions. "
                    "Re-run `first-run --reconfigure` to answer again.")
     if state.get("decision") in ("yes", "no"):
-        # BOTH decisions re-check the required local dependencies at
+        # BOTH decisions re-check the required dependencies at
         # command time: a yes receipt does not make a broken environment
         # runnable, and a no receipt never promised anything was
         # installed. probe_writes=False keeps the gate side-effect-free —
