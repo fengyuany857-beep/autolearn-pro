@@ -516,26 +516,34 @@ def append_decision(run_dir, record):
     run_dir = Path(run_dir)
     rec = {"at": now_iso(), "schema": "autolearn-decision/v1"}
     rec.update(record)
-    from core.ioutil import append_jsonl
-    append_jsonl(run_dir / "decisions.jsonl", rec)
+    from core.ioutil import (append_jsonl, append_text, check_write_target,
+                             safe_lock)
     md = run_dir / "DECISIONS.md"
-    if not md.exists():
-        md.write_text("# Decisions — model-driven learning loop (R6)\n\n"
-                      "One entry per round: decision, expected benefit, "
-                      "actual result, feedback, next-round strategy. "
-                      "Machine-readable copy: decisions.jsonl.\n\n",
-                      encoding="utf-8")
-    lines = [f"## Round {rec.get('round')} — {rec.get('source')} "
-             f"({rec.get('at')})", "",
-             f"- decision: {rec.get('decision')}",
-             f"- expected_benefit: {rec.get('expected_benefit')}",
-             f"- actual_result: {rec.get('actual_result')}",
-             f"- feedback: {rec.get('feedback')}",
-             f"- next_strategy: {rec.get('next_strategy')}",
-             f"- tasks_proposed: {rec.get('tasks_proposed')} | "
-             f"tasks_enqueued: {rec.get('tasks_enqueued')} | "
-             f"tasks_rejected: {rec.get('tasks_rejected')}",
-             ""]
-    with open(md, "a", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+    jpath = run_dir / "decisions.jsonl"
+    # Preflight both history files before any write: a linked or
+    # non-regular leaf is refused, never appended through.
+    check_write_target(md)
+    check_write_target(jpath)
+    # The heading decision and the record belong to one critical
+    # section: without the lock two processes could both see a missing
+    # DECISIONS.md and both write the heading.
+    with safe_lock(run_dir / ".decisions.lock"):
+        append_jsonl(jpath, rec)
+        if not md.exists():
+            append_text(md, "# Decisions — model-driven learning loop (R6)\n\n"
+                            "One entry per round: decision, expected benefit, "
+                            "actual result, feedback, next-round strategy. "
+                            "Machine-readable copy: decisions.jsonl.\n\n")
+        lines = [f"## Round {rec.get('round')} — {rec.get('source')} "
+                 f"({rec.get('at')})", "",
+                 f"- decision: {rec.get('decision')}",
+                 f"- expected_benefit: {rec.get('expected_benefit')}",
+                 f"- actual_result: {rec.get('actual_result')}",
+                 f"- feedback: {rec.get('feedback')}",
+                 f"- next_strategy: {rec.get('next_strategy')}",
+                 f"- tasks_proposed: {rec.get('tasks_proposed')} | "
+                 f"tasks_enqueued: {rec.get('tasks_enqueued')} | "
+                 f"tasks_rejected: {rec.get('tasks_rejected')}",
+                 ""]
+        append_text(md, "\n".join(lines))
     return rec

@@ -69,7 +69,6 @@ Design honesty notes (do not remove):
   between steps loses nothing.
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
-import fcntl
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -84,10 +83,28 @@ from core import firstrun as firstrun_api
 from core import kpack as kpack_api
 from core import model_adapter as model_api
 from core import naming as naming_api
+from core import ioutil as _io
 from core.ioutil import (BASE, RUNS, DOMAINS, CONTRACTS, SEEDS, HOLDOUT,
                          LOGS, ADAPTERS, sha256_file, sha256_text, load_json,
-                         atomic_write, atomic_write_text, append_jsonl,
-                         WorkspacePathError, identifier, workspace_path)
+                         atomic_write_text, atomic_write_bytes,
+                         WorkspacePathError, identifier, workspace_path,
+                         check_write_target, safe_lock, safe_mkdir,
+                         safe_unlink)
+
+
+def atomic_write(path, obj):
+    """JSON write routed through the managed-write layer with the
+    workspace base enforced — kept under the historical name because
+    adapters and older scripts import it from this module."""
+    return _io.atomic_write(path, obj, base=BASE)
+
+
+def append_jsonl(path, obj):
+    """Locked single-record JSONL append with base=BASE enforced (same
+    historical-name reasoning as atomic_write)."""
+    return _io.append_jsonl(path, obj, base=BASE)
+
+
 from core import research_tools as _rt
 # Compatibility re-exports: adapters and older scripts used to import these
 # names from autolearn. They now live in core.research_tools.
@@ -120,17 +137,9 @@ def log_event(run_dir, event, **kw):
     append_jsonl(Path(run_dir) / "events.jsonl", rec)
     return rec
 
-class Lock:
-    """Exclusive file lock for single-writer runs (flock)."""
-    def __init__(self, path):
-        self.path = Path(path); self.f = None
-    def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.f = open(self.path, "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
-        return self
-    def __exit__(self, *a):
-        fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
+# Locks moved to core.ioutil.safe_lock: the lock file is opened through
+# the no-follow descriptor walk and verified a single-link regular file
+# under flock — a planted link is refused before the critical section.
 
 # ---------------------------------------------------------------- probe
 def cmd_transfer_check(args):
@@ -298,7 +307,7 @@ def cmd_create_run(args):
     if run_dir.exists() and not args.force:
         print(json.dumps({"ok": False, "error": f"run exists: {run_id} (use --force to recreate)"}, ensure_ascii=False))
         return 2
-    run_dir.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(run_dir, base=BASE)
     c = dict(c); c["state"] = "READY"; c["revision"] = c.get("revision", 1)
     atomic_write(run_dir / "contract.json", c)
     atomic_write(CONTRACTS / f"{c['contract_id']}.json", c)
@@ -502,7 +511,7 @@ def cmd_ingest(args):
     for leaf in ("seed.json", "extracted.txt", "paper.txt", "cues.json",
                  "audio-sample.wav"):
         workspace_path(out_dir, leaf)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(out_dir, base=BASE)
     text = ""
     if args.kind == "local":
         p = Path(args.source).expanduser()
@@ -674,7 +683,7 @@ def cmd_ingest(args):
                     rec["missing_modalities"] += ["score notation in frames (not OCRed)", "speech-to-text (subtitles only, no ASR)"]
                     if rec.get("coverage") == "TRANSCRIPT_ONLY":
                         rec["coverage"] = "TRANSCRIPT_PLUS_FRAMES"
-                v.unlink()
+                safe_unlink(v, base=BASE)
             else:
                 rec["missing_modalities"] += ["video frames (download failed)", "audio sample (download failed)"]
                 rec["video_download_tail"] = (dl["stderr"] or dl["stdout"])[-300:]
@@ -703,7 +712,7 @@ def cmd_ingest(args):
     else:
         rec["coverage"] = "UNREAD"; rec["missing_modalities"] = [f"unknown kind {args.kind}"]
     if text:
-        (out_dir / "extracted.txt").write_text(text, encoding="utf-8")
+        atomic_write_text(out_dir / "extracted.txt", text, base=BASE)
         claims = _extract_claim_sentences(text)
         rec["extracted_claim_ids"] = [f"{seed_id}-c{i+1}" for i in range(len(claims))]
         rec["extracted_claims"] = claims
@@ -717,7 +726,7 @@ def cmd_ingest(args):
 # ---------------------------------------------------------------- knowledge store
 def domain_paths(domain_id):
     d = workspace_path(DOMAINS, identifier(domain_id, "domain id"))
-    return d, d / "manifest.json", d / "knowledge.jsonl"
+    return d, workspace_path(d, "manifest.json"), workspace_path(d, "knowledge.jsonl")
 
 def load_manifest(domain_id):
     _, mpath, _ = domain_paths(domain_id)
@@ -793,8 +802,12 @@ def commit_knowledge(domain_id, unit, expected_revision=None):
         ok, reason = immunity.scoped_target_ok(None, domain_id, "domain-commit", unit.get("domain_id"))
         return {"ok": False, "error": "scope refused: " + reason}
     d, mpath, kpath = domain_paths(domain_id)
-    d.mkdir(parents=True, exist_ok=True)
-    with Lock(d / ".lock"):
+    # Preflight every managed leaf BEFORE the first write: a linked or
+    # non-regular manifest / knowledge file / lock is refused here, not
+    # written through. The domain dir itself is created by safe_lock.
+    for path in (mpath, kpath, d / ".lock"):
+        check_write_target(path, base=BASE)
+    with safe_lock(d / ".lock", base=BASE):
         man = load_manifest(domain_id)
         if expected_revision is not None and man["revision"] != expected_revision:
             return {"ok": False, "error": "revision conflict",
@@ -928,11 +941,11 @@ def _record_counterexample(domain_id, knowledge_id, note):
     if not kpath.exists():
         return False, False
     d, _, _ = domain_paths(domain_id)
-    with Lock(d / ".lock"):
+    with safe_lock(d / ".lock", base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         found, contested = immunity.record_counterexample(units, knowledge_id, note)
         if found:
-            kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
+            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
     return found, contested
 
 def _link_passed_test_to_base(domain_id, item, result):
@@ -956,7 +969,9 @@ def _link_passed_test_to_base(domain_id, item, result):
     d, _, kpath = domain_paths(domain_id)
     if not kpath.exists():
         return {"linked": False, "reason": f"domain file missing for {domain_id}"}
-    with Lock(d / ".lock"):
+    for path in (d / "manifest.json", kpath):
+        check_write_target(path, base=BASE)
+    with safe_lock(d / ".lock", base=BASE):
         units = [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
         base = next((u for u in units if u.get("knowledge_id") == base_kid), None)
         if base is None:
@@ -987,10 +1002,8 @@ def _link_passed_test_to_base(domain_id, item, result):
                 base.setdefault("tests", []).append(nt)
                 existing_norm.append(_norm(nt))
                 copied += 1
-        tmp = kpath.with_suffix(kpath.suffix + ".tmp")
-        tmp.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n",
-                       encoding="utf-8")
-        os.replace(tmp, kpath)
+        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n",
+                          base=BASE)
         man = load_manifest(domain_id)
         man["revision"] = man.get("revision", 0) + 1
         man["version"] = man["revision"]
@@ -1110,7 +1123,7 @@ def cmd_step(args):
                 if alive:
                     print(json.dumps({"ok": False, "error": "lease held by another live step", "lease": lease}, ensure_ascii=False))
                     return 2
-                lease_path.unlink()
+                safe_unlink(lease_path, base=BASE)
                 log_event(run_dir, "recovered", reason="stale lease from dead pid removed",
                           pid=lease.get("pid"))
         except Exception:
@@ -1122,7 +1135,7 @@ def cmd_step(args):
     import time as _time
     _step_t0 = _time.perf_counter()
     try:
-        with Lock(run_dir / ".lock"):
+        with safe_lock(run_dir / ".lock", base=BASE):
             run_dir, contract, ledger, ckpt = _load_run(args.run)
             if ckpt.get("state") == "READY":
                 ckpt["state"] = "ACTIVE"; ckpt["started_at"] = now_iso()
@@ -1304,7 +1317,7 @@ def cmd_step(args):
         return 4
     finally:
         try:
-            lease_path.unlink()
+            safe_unlink(lease_path, base=BASE)
         except FileNotFoundError:
             pass
     print(json.dumps({"ok": True, "run": args.run, "step": step_no,
@@ -1343,7 +1356,7 @@ def cmd_enqueue(args):
 
 def cmd_cancel(args):
     run_dir = _run_dir(args.run)
-    (run_dir / "cancelled").write_text(json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False))
+    atomic_write_text(run_dir / "cancelled", json.dumps({"at": now_iso(), "reason": args.reason or "user cancel"}, ensure_ascii=False), base=BASE)
     _, _, _, ckpt = _load_run(args.run)
     ckpt["state"] = "TERMINATED"; ckpt["stop_reason"] = "CANCELLED"
     _save_checkpoint(run_dir, ckpt)
@@ -1485,7 +1498,7 @@ def cmd_expand(args):
         for b in backlog:
             blines.append(f"- [{b['unit']}] {b['topic']} — {b['reason']}")
         blines.append("")
-        (run_dir / "backlog.md").write_text("\n".join(blines), encoding="utf-8")
+        atomic_write_text(run_dir / "backlog.md", "\n".join(blines), base=BASE)
     # RC1-D: expansion that queues work also resumes a PAUSED run
     # (same resumable-state rule as QUEUE_EMPTY / GOAL_UNCOVERED).
     if queued and ckpt.get("state") in ("TERMINATED", "PAUSED"):
@@ -1561,7 +1574,7 @@ def cmd_decision_request(args):
     req = decision_api.build_decision_request(
         run_dir, contract, ledger, ckpt, domain_dir, round_no)
     out_dir = Path(run_dir) / "decision-requests"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(out_dir, base=BASE)
     out_path = out_dir / f"round-{round_no}.json"
     atomic_write(out_path, req)
     log_event(run_dir, "decision_request", round=round_no,
@@ -1904,7 +1917,9 @@ def cmd_regress(args):
     evidence rebuilt from run checkpoints when possible. Units that no longer
     verify are demoted to CANDIDATE with a recorded reason."""
     domain = args.domain
-    _, _, kpath = domain_paths(domain)
+    d, mpath, kpath = domain_paths(domain)
+    for path in (mpath, kpath):
+        check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
@@ -1942,17 +1957,19 @@ def cmd_regress(args):
             u["demotion_reason"] = "; ".join(entry["problems"])[:300]
             changed = True
         report["results"].append(entry)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    report_path = d / f"regress-{stamp}.json"
+    check_write_target(report_path, base=BASE)
     if changed:
-        kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
-        manifest = load_json(DOMAINS / domain / "manifest.json")
+        manifest = load_json(mpath)
+        atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
         manifest["revision"] = manifest.get("revision", 0) + 1
-        atomic_write(DOMAINS / domain / "manifest.json", manifest)
+        atomic_write(mpath, manifest)
         report["manifest_revision"] = manifest["revision"]
     report["summary"] = {"validated": sum(1 for u in units if u.get("zone") == "VALIDATED"),
                          "kept": sum(1 for r in report["results"] if r["verdict"] == "KEPT"),
                          "demoted": sum(1 for r in report["results"] if r["verdict"] == "DEMOTED")}
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    atomic_write(DOMAINS / domain / f"regress-{stamp}.json", report)
+    atomic_write(report_path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
@@ -2026,7 +2043,9 @@ def cmd_promote(args):
     "single-authoritative-norm", see core/evidence.py). Without the opt-in
     the old rule applies unchanged."""
     domain = args.domain
-    _, _, kpath = domain_paths(domain)
+    d, mpath, kpath = domain_paths(domain)
+    for path in (mpath, kpath):
+        check_write_target(path, base=BASE)
     if not kpath.exists():
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
         return 2
@@ -2094,7 +2113,7 @@ def cmd_promote(args):
             target["zone"] = "QUARANTINED"
             target["quarantined_at"] = now_iso()
             target["quarantine_reason"] = "; ".join(problems)[:500]
-            kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", encoding="utf-8")
+            atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
             print(json.dumps({"ok": False, "error": "promotion refused: conflict detected; unit QUARANTINED",
                               "problems": problems, "notes": notes,
                               "knowledge_id": args.knowledge_id, "zone": "QUARANTINED"}, ensure_ascii=False))
@@ -2128,7 +2147,7 @@ def cmd_promote(args):
             target["evidence_verdicts"] = evidence_verdicts
     else:
         target["promoted_by"] = "R4 admission gate (per-type evidence + conflict check)"
-    kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", encoding="utf-8")
+    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in lines) + "\n", base=BASE)
     manifest["revision"] = manifest.get("revision", 0) + 1
     atomic_write(DOMAINS / domain / "manifest.json", manifest)
     print(json.dumps({"ok": True, "knowledge_id": args.knowledge_id, "zone": "VALIDATED",
@@ -2143,7 +2162,7 @@ def _load_domain_units(domain):
     return kpath, [json.loads(ln) for ln in kpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 def _write_domain_units(kpath, units):
-    kpath.write_text("\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", encoding="utf-8")
+    atomic_write_text(kpath, "\n".join(json.dumps(u, ensure_ascii=False) for u in units) + "\n", base=BASE)
 
 def cmd_quarantine(args):
     """Move a unit into the QUARANTINED zone (isolation). A quarantined unit
@@ -2181,8 +2200,12 @@ def cmd_revoke(args):
     # generated report path BEFORE the first mutation below.
     kid = identifier(args.knowledge_id, "knowledge id", namespaced=True)
     ddir = workspace_path(DOMAINS, identifier(domain, "domain id"))
-    workspace_path(ddir, "manifest.json")
+    mpath = workspace_path(ddir, "manifest.json")
     workspace_path(ddir, "knowledge.jsonl")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    report_path = workspace_path(ddir, f"revoke-{kid}-{stamp}.json")
+    for path in (report_path, mpath, ddir / "knowledge.jsonl"):
+        check_write_target(path, base=BASE)
     kpath, units = _load_domain_units(domain)
     if kpath is None:
         print(json.dumps({"ok": False, "error": "domain not found"}, ensure_ascii=False))
@@ -2235,10 +2258,10 @@ def cmd_revoke(args):
             u["demoted_at"] = now_iso()
             u["demotion_reason"] = f"dependency revoked: {kid} ({args.reason or 'revoked'})"
             demoted.append(d["knowledge_id"])
+    manifest = load_json(mpath)
     _write_domain_units(kpath, units)
-    manifest = load_json(DOMAINS / domain / "manifest.json")
     manifest["revision"] = manifest.get("revision", 0) + 1
-    atomic_write(DOMAINS / domain / "manifest.json", manifest)
+    atomic_write(mpath, manifest)
     # run regress for real and record its summary in the report
     reg = subprocess.run(_child_argv("regress", "--domain", domain),
                          capture_output=True, text=True, timeout=120)
@@ -2246,14 +2269,13 @@ def cmd_revoke(args):
         reg_summary = json.loads(reg.stdout).get("summary")
     except Exception:
         reg_summary = {"error": (reg.stderr or reg.stdout)[-300:]}
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     report = {"domain": domain, "knowledge_id": kid, "revoked_at": now_iso(),
               "reason": args.reason or "revoked",
               "dependents_found": dependents, "dependents_demoted": demoted,
               "packages_listing_unit": packages,
               "regress_summary_after_revoke": reg_summary,
               "manifest_revision": manifest["revision"]}
-    atomic_write(workspace_path(ddir, f"revoke-{kid}-{stamp}.json"), report)
+    atomic_write(report_path, report)
     print(json.dumps({"ok": True, "report": report}, ensure_ascii=False, indent=2))
     return 0
 
@@ -2428,7 +2450,7 @@ def _integrity_check(run_dir, frozen_fp, frozen_contract, frozen_ledger, rnd):
     _cur_c = (run_dir / "contract.json").read_bytes()
     if sha256_text(_cur_c.decode("utf-8", "replace")) != frozen_fp["contract"]:
         refusals += 1
-        (run_dir / "contract.json").write_bytes(frozen_contract)
+        atomic_write_bytes(run_dir / "contract.json", frozen_contract, base=BASE)
         log_event(run_dir, "contract_tamper_refused",
                   file="contract.json", round=rnd,
                   detail="mid-run change to the frozen contract refused; original restored, loop continues under the original contract")
@@ -2444,7 +2466,7 @@ def _integrity_check(run_dir, frozen_fp, frozen_contract, frozen_ledger, rnd):
             _cur_led["limits"] = json.loads(frozen_ledger.decode("utf-8"))["limits"]
             atomic_write(run_dir / "ledger.json", _cur_led)
         else:
-            (run_dir / "ledger.json").write_bytes(frozen_ledger)
+            atomic_write_bytes(run_dir / "ledger.json", frozen_ledger, base=BASE)
         log_event(run_dir, "contract_tamper_refused",
                   file="ledger.json", round=rnd,
                   detail="mid-run change to the frozen ledger limits refused; original limits restored (used counters kept), loop continues under the original contract")
@@ -2512,8 +2534,8 @@ def cmd_run_loop(args):
     # `used` must never be rewound by a restore.
     frozen_contract = (run_dir / "contract.json").read_bytes()
     frozen_ledger = (run_dir / "ledger.json").read_bytes()
-    (run_dir / "frozen-contract.json").write_bytes(frozen_contract)
-    (run_dir / "frozen-ledger.json").write_bytes(frozen_ledger)
+    atomic_write_bytes(run_dir / "frozen-contract.json", frozen_contract, base=BASE)
+    atomic_write_bytes(run_dir / "frozen-ledger.json", frozen_ledger, base=BASE)
     frozen_fp = {"contract": sha256_text(frozen_contract.decode("utf-8")),
                  "ledger_limits": sha256_text(json.dumps(
                      json.loads(frozen_ledger.decode("utf-8"))["limits"],
@@ -2743,7 +2765,7 @@ def cmd_run_loop(args):
             _req = decision_api.build_decision_request(
                 _rd, _c, _l, _ck, domain_paths(_c["domain_id"])[0], rnd)
             _req_dir = Path(_rd) / "decision-requests"
-            _req_dir.mkdir(parents=True, exist_ok=True)
+            safe_mkdir(_req_dir, base=BASE)
             atomic_write(_req_dir / f"round-{rnd}.json", _req)
             log_event(run_dir, "decision_request", round=rnd,
                       path=str(_req_dir / f"round-{rnd}.json"))

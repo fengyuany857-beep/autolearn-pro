@@ -21,3 +21,9 @@
 ## 修复后的可审阅证据
 
 修复前后代码差异以 PR 和 `git diff 6e4d23ea8440fdb3fdfe740d2ff4e337909d50f5 HEAD` 为准。实际执行的防御回归、合法对照、未执行事项及限制见 `REGRESSION-REPORT.md`。未验证项没有被计入通过。
+
+## P0-02 续查证据
+
+- **修复前的残余缺陷：** `df4845c` 中 `bin/autolearn.py:718–720,786–833` 仅检查域目录后构造叶名，`core/ioutil.py:203–207` 的追加打开未拒绝符号链接。前提为操作员调用已授权本地 commit，且目标域知识文件被替换为符号链接。独立验证观察到退出 0 且域外哨兵被追加；此次没有重放。报告 SHA-256 为 `57c901dabbf58e229c328786d69cb7cde360254b25297fbb125bcb489e126459`，原日志 `local-leaf-final.log` SHA-256 为 `9061cd5a34de03c97b8771a4750e2b3110e2e6da7499d36a49a0afa206c7f60b`。原件留在独立验证目录。
+- **原始导入类问题：** `main` 的证据仍仅为静态；未动态重放旧导入代码。不把续查的本地 commit 独立观测冒充原始导入行为的动态确认。
+- **修复差异：** `git diff df4845cefe0fcd95737c7867ddce108b348d1d20 HEAD`。`core/ioutil.py` 提供描述符访问层，`bin/autolearn.py` 的 `commit_knowledge` 在写入前预检三类叶节点，导入与本地状态迁移采用统一替换路径。`tests/test_safe_writes.py` 仅对修复版本做拒绝和正常使用断言，验证哨兵内容、哈希和必要元数据，而非仅查退出码。未覆盖的入口和残余竞争见 `SECURITY-AUDIT.md`。

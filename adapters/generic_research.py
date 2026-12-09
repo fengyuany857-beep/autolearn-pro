@@ -76,8 +76,8 @@ def run_step(item, contract, run_dir):
         from core.research_tools import (web_search as _ws, fetch_url_text as _fu,
                                          domain_ok as _domain_ok,
                                          extract_claim_sentences as _extract_claim_sentences)
-        from core.ioutil import (sha256_text, atomic_write, SEEDS,
-                                 WorkspacePathError, workspace_path)
+        from core.ioutil import (sha256_text, atomic_write, atomic_write_text,
+                                 SEEDS, WorkspacePathError, workspace_path)
         query = item["query"]
         try:
             results = _ws(query, n=5)
@@ -102,13 +102,12 @@ def run_step(item, contract, run_dir):
             except WorkspacePathError:
                 return {"outcome": "FAIL",
                         "summary": "derived seed path refused (managed-path check)"}
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / "extracted.txt").write_text(text, encoding="utf-8")
+            atomic_write_text(out_dir / "extracted.txt", text, base=SEEDS.parent)
             rec = {"seed_id": sid, "kind": "web", "source": r["url"], "title": r["title"],
                    "coverage": "PAGE_TEXT", "observed_modalities": ["text"],
                    "research_kind": "EXTERNAL", "query": query,
                    "missing_modalities": ["figures (not fetched)", "audio/video (not applicable)"]}
-            atomic_write(out_dir / "seed.json", rec)
+            atomic_write(out_dir / "seed.json", rec, base=SEEDS.parent)
             seed_ids.append(sid)
             claims += _extract_claim_sentences(text, max_claims=10)
         if not claims:

@@ -278,7 +278,7 @@ def read_state(workspace=None):
 
 def _write_state(state, workspace=None):
     p = state_path(workspace)
-    _ioutil.atomic_write(p, state)
+    _ioutil.atomic_write(p, state, base=p.parent.parent)
     return p
 
 
@@ -462,7 +462,8 @@ def _fast_required_check(workspace=None, *, probe_writes=True):
             probe_dir = Path(tmp)
             rec = {"probe": "firstrun-persistence", "at": _now_iso(),
                    "step_index": 1}
-            h = _ioutil.atomic_write(probe_dir / "checkpoint.json", rec)
+            h = _ioutil.atomic_write(probe_dir / "checkpoint.json", rec,
+                                     base=probe_dir)
             back = _ioutil.load_json(probe_dir / "checkpoint.json")
             if not (back.get("step_index") == 1 and _ioutil.sha256_text(
                     json.dumps(back, ensure_ascii=False, indent=2,
@@ -471,8 +472,9 @@ def _fast_required_check(workspace=None, *, probe_writes=True):
             unit = {"knowledge_id": "k-firstrun-probe-1",
                     "claim": "firstrun probe claim (scratch, deleted after readback)",
                     "zone": "CANDIDATE", "validation_status": "NOT_TESTED"}
-            (probe_dir / "knowledge.jsonl").write_text(
-                json.dumps(unit, ensure_ascii=False) + "\n", encoding="utf-8")
+            _ioutil.atomic_write_text(
+                probe_dir / "knowledge.jsonl",
+                json.dumps(unit, ensure_ascii=False) + "\n", base=probe_dir)
             rows = [json.loads(ln) for ln in
                     (probe_dir / "knowledge.jsonl").read_text(encoding="utf-8").splitlines()
                     if ln.strip()]

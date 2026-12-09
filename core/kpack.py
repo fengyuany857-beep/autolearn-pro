@@ -73,9 +73,9 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.ioutil import (DOMAINS, RUNS, SEEDS, WorkspacePathError,
-                         atomic_write, atomic_write_text, identifier,
-                         load_json, sha256_text, workspace_path)
+from core.ioutil import (BASE, DOMAINS, RUNS, SEEDS, WorkspacePathError,
+                         atomic_write, atomic_write_text, check_write_target,
+                         identifier, load_json, sha256_text, workspace_path)
 
 FORMAT = "autolearn-kpack"
 FORMAT_VERSION = 1
@@ -956,7 +956,11 @@ def import_pack(path, target_domain, expected_revision=None):
     crash between the domain dir creation and the manifest bump can
     leave a partial state visible — the cross-file transaction is NOT
     atomic, and this function holds no lock and claims no containment
-    against a concurrent writer."""
+    against a concurrent writer: a commit landing between the read of the
+    existing units and the atomic replace below is silently lost (the
+    known lost-update gap, deferred to the cross-operation transaction
+    work — no import lock is taken here because a partial lock would
+    create artifacts before the pre-mutation no-artifacts contract)."""
     checks = []
     manifest, units, revocations, seeds, passed_tests = _read_pack(path, checks)
     kind = manifest.get("package_kind", "light")
@@ -969,6 +973,11 @@ def import_pack(path, target_domain, expected_revision=None):
     kpath = workspace_path(d, "knowledge.jsonl")
     workspace_path(d, ".lock")
     evpath = workspace_path(d, "imported_pack_evidence.json")
+    # No-follow preflight of every destination BEFORE the first read or
+    # write below: a linked or non-regular manifest / knowledge file /
+    # evidence archive / lock is refused, never written through.
+    for dest in (mpath, kpath, evpath, d / ".lock"):
+        check_write_target(dest, base=BASE)
     # Revision conflict is checked before any directory is created.
     man = _read_manifest(target_domain)
     if expected_revision is not None and man.get("revision") != expected_revision:
@@ -1098,10 +1107,9 @@ def import_pack(path, target_domain, expected_revision=None):
             t.encode("utf-8")
     except (ValueError, UnicodeEncodeError) as e:
         raise PackError(f"outgoing data not serializable ({str(e)[:160]}); nothing imported")
-    d.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(kpath, knowledge_text)
-    atomic_write_text(evpath, evidence_text)
-    atomic_write_text(mpath, manifest_text)
+    atomic_write_text(kpath, knowledge_text, base=BASE)
+    atomic_write_text(evpath, evidence_text, base=BASE)
+    atomic_write_text(mpath, manifest_text, base=BASE)
     return {"ok": True, "package": str(path), "target_domain": target_domain,
             "source_domain": src_domain,
             "source_revision": manifest.get("source_revision"),

@@ -2,6 +2,17 @@
   "baseline": "6e4d23ea8440fdb3fdfe740d2ff4e337909d50f5",
   "statuses_describe_baseline": true,
   "verification_owner": "Muse independent verifier",
+  "follow_up": {
+    "id": "P0-02",
+    "source_baseline": "df4845cefe0fcd95737c7867ddce108b348d1d20",
+    "status": "BLOCKED",
+    "residual_baseline_observation": "Independent verification confirmed local commit followed a linked knowledge.jsonl leaf and appended outside the workspace.",
+    "baseline_source": "bin/autolearn.py:718-720,786-833;core/ioutil.py:203-207",
+    "independent_report_sha256": "57c901dabbf58e229c328786d69cb7cde360254b25297fbb125bcb489e126459",
+    "mitigation": "Descriptor-based writes for migrated managed paths, with link refusal and exclusive staging.",
+    "open": ["Unmigrated write paths", "Cross-file consistency and crash recovery", "Per-entry regression gaps", "Independent re-verification"],
+    "inventory": "SECURITY-AUDIT.md"
+  },
   "findings": [
     {"id": "P0-01", "severity": "P0", "status": "CONFIRMED", "method": "static", "title": "Programming subprocess has no trusted isolation", "source": "adapters/programming.py:24-95"},
     {"id": "P0-02", "severity": "P0", "status": "CONFIRMED", "method": "static", "title": "Imported identifiers cross the managed path boundary", "source": "core/kpack.py:623-629,687-711"},
